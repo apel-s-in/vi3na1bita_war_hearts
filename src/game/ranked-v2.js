@@ -50,29 +50,49 @@ export const resetRankedState = state => {
   return state.ranked;
 };
 export const ensureRankedState = state => state.ranked || resetRankedState(state);
-export const prepareRankedMatch = async ({ state, session } = {}) => {
+const preparationTasks = new WeakMap();
+export const prepareRankedMatch = ({ state, session } = {}) => {
+  if (preparationTasks.has(state)) return preparationTasks.get(state);
   const ranked = ensureRankedState(state);
-  if (ranked.matchId) return ranked;
-  const response = await session.prepareRankedMatch();
-  const match = response?.match || {};
-  if (!match.matchId || !response.playerId) {
-    throw new Error('ranked_match_prepare_failed');
-  }
-  ranked.matchId = String(match.matchId);
-  ranked.playerId = String(response.playerId);
-  ranked.peerPlayerId = String(response.peerPlayerId || '');
-  ranked.serverStatus = String(match.status || 'pending');
-  ranked.economy = match.economy || null;
-  ranked.error = '';
-  state.matchStats.matchId = ranked.matchId;
-  const stakeResponse = await session.prepareRankedStake(ranked.matchId);
-  applyRankedMatch(state, stakeResponse?.match || {});
-  if (!['locking', 'funded'].includes(ranked.economy?.status)) {
-    throw new Error('ranked_stake_prepare_failed');
-  }
-  return ranked;
+  const run = (async () => {
+    if (!ranked.matchId) {
+      const response = await session.prepareRankedMatch();
+      if (ensureRankedState(state) !== ranked) throw new Error('ranked_state_changed');
+      const match = response?.match || {};
+      if (!match.matchId || !response.playerId) throw new Error('ranked_match_prepare_failed');
+      ranked.matchId = String(match.matchId);
+      ranked.playerId = String(response.playerId);
+      ranked.peerPlayerId = String(response.peerPlayerId || '');
+      applyRankedMatch(state, match);
+      state.matchStats.matchId = ranked.matchId;
+    }
+    // matchId alone does not mean the stake request succeeded.
+    if (!['locking', 'funded'].includes(ranked.economy?.status)) {
+      const response = await session.prepareRankedStake(ranked.matchId);
+      if (ensureRankedState(state) !== ranked) throw new Error('ranked_state_changed');
+      applyRankedMatch(state, response?.match || {});
+    }
+    if (!['locking', 'funded'].includes(ranked.economy?.status)) throw new Error('ranked_stake_prepare_failed');
+    ranked.error = '';
+    return ranked;
+  })();
+  preparationTasks.set(state, run);
+  run.then(() => { if (preparationTasks.get(state) === run) preparationTasks.delete(state); },
+    () => { if (preparationTasks.get(state) === run) preparationTasks.delete(state); });
+  return run;
 };
-export const playRankedRps = async ({
+const rpsChoices = new WeakMap();
+const rpsTasks = new WeakMap();
+export const playRankedRps = options => {
+  const { state } = options;
+  if (rpsTasks.has(state)) return rpsTasks.get(state);
+  const run = runRankedRps(options);
+  rpsTasks.set(state, run);
+  run.then(() => { if (rpsTasks.get(state) === run) rpsTasks.delete(state); },
+    () => { if (rpsTasks.get(state) === run) rpsTasks.delete(state); });
+  return run;
+};
+const runRankedRps = async ({
   state,
   session,
   choice,
@@ -90,9 +110,17 @@ export const playRankedRps = async ({
   let current = await refreshRankedMatchStatus({ state, session });
   if (current.firstPlayerId) return current;
   const round = Math.max(1, Number(current.rps?.round || 1));
-  const salt = randomHex(24);
-  const commit = await sha256Hex([ranked.matchId, round, ranked.playerId, selected, salt].join(':'));
-  let response = await session.commitRankedRps({ matchId: ranked.matchId, round, commit });
+  let attemptState = rpsChoices.get(ranked);
+  if (!attemptState || attemptState.round !== round) {
+    const salt = randomHex(24);
+    const commit = await sha256Hex([ranked.matchId, round, ranked.playerId, selected, salt].join(':'));
+    attemptState = { round, selected, salt, commit, committed: false, revealed: false };
+    rpsChoices.set(ranked, attemptState);
+  }
+  if (attemptState.selected !== selected) throw new Error('ranked_rps_choice_locked');
+  const { salt, commit } = attemptState;
+  let response = attemptState.committed ? {} : await session.commitRankedRps({ matchId: ranked.matchId, round, commit });
+  attemptState.committed = true;
   applyRankedMatch(state, response?.match || {});
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (ranked.firstPlayerId || ranked.rps?.canReveal) break;
@@ -107,7 +135,8 @@ export const playRankedRps = async ({
   if (!ranked.rps?.canReveal) {
     throw new Error('ranked_rps_peer_commit_timeout');
   }
-  response = await session.revealRankedRps({ matchId: ranked.matchId, round, choice: selected, salt });
+  response = attemptState.revealed ? {} : await session.revealRankedRps({ matchId: ranked.matchId, round, choice: selected, salt });
+  attemptState.revealed = true;
   applyRankedMatch(state, response?.match || {});
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (ranked.firstPlayerId || ranked.rps?.roundStatus === 'draw' || Number(ranked.rps?.round || 1) > round) break;
