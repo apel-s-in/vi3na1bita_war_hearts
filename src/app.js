@@ -1154,8 +1154,12 @@ const connectLanRoom = code => {
       matchMode: 'ranked',
       expiresAt: res.expiresAt || Date.now() + 300000
     };
-    state.network.status = 'connecting';
-    state.network.text = 'Код принят. Устанавливаем рейтинговое P2P-соединение...';
+    // onConnect may have completed while joinLanRoom awaited signaling.
+    const channelReady = session.ready === true;
+    if (!channelReady) {
+      state.network.status = 'connecting';
+      state.network.text = 'Код принят. Устанавливаем рейтинговое P2P-соединение...';
+    }
     state.network.ranked = true;
     state.network.localOnly = true;
     state.network.matchMode = 'ranked';
@@ -1164,7 +1168,13 @@ const connectLanRoom = code => {
     addSystemMessage(
       'Подключение к рейтинговому бою за 100 ♦. Результат будет подтверждён сервером.'
     );
-    setScreen('invite');
+    if (channelReady) {
+      // Preserve preparation (and any already advanced game state).
+      if (state.screen === 'invite' && state.phase === 'setup') setScreen('field');
+      else render();
+    } else {
+      setScreen('invite');
+    }
     return res;
   })().finally(() => {
     lanJoinPromise = null;
@@ -1309,6 +1319,7 @@ const bind = () => {
       state.network.status = info?.online ? 'ready' : label.includes('err') || label.includes('failed') ? 'error' : state.network.status || 'waiting';
       state.network.text =
         {
+          'transport connected': 'P2P-транспорт установлен. Ждём открытия игрового канала...',
           'waiting': 'Host ждёт offer от guest...',
           'connecting': 'Guest отправляет offer...',
           'send offer': 'Отправляем offer через signaling...',
