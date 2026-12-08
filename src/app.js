@@ -17,7 +17,7 @@ let hostBridgeId = '';
 const postToHost = (type, payload = {}) => {
   if (window.parent === window) return false;
   try {
-    window.parent.postMessage({ kind: 'vitrina:game', bridgeId: hostBridgeId, capabilityToken: String(window.__GC_CAPABILITY_TOKEN || ''), type, gameId: GAME_ID, payload: { gameId: GAME_ID, ...payload, at: payload.at || Date.now() } }, '*');
+    window.parent.postMessage({ kind: 'vitrina:game', bridgeId: hostBridgeId, capabilityToken: String(window.__GC_CAPABILITY_TOKEN || ''), type, gameId: GAME_ID, payload: { gameId: GAME_ID, ...payload, capabilityToken: String(window.__GC_CAPABILITY_TOKEN || ''), at: payload.at || Date.now() } }, '*');
     return true;
   } catch {
     return false;
@@ -1243,7 +1243,75 @@ const render = () => {
     return;
   }
 };
+let recoveryBusy = false;
+const recoverGame = async button => {
+  if (recoveryBusy) return;
+  if (!window.confirm('Завершить текущий рейтинговый матч? Сервер может засчитать выход/поражение по правилам игры. Музыка и данные приложения не очищаются.')) return;
+  recoveryBusy = true;
+  button.disabled = true;
+  const previousText = button.textContent;
+  button.textContent = 'Завершаем…';
+  matchPersistence?.suspendDraft?.();
+  networkWatchdog?.pause?.();
+  const blocker = document.createElement('div');
+  blocker.style.cssText = 'position:fixed;inset:0;background:#000b;z-index:2147483646;display:grid;place-items:center;color:white';
+  blocker.textContent = 'Проверяем завершение матча. Не закрывайте игру…';
+  document.body.appendChild(blocker);
+  try {
+    const matchId = state.ranked?.matchId;
+    if (matchId) {
+      let result = await session.getRankedMatchStatus(matchId);
+      let match = result?.match || {};
+      const terminal = ['settled', 'forfeited', 'disputed', 'aborted', 'refunded'];
+      if (!terminal.includes(match.status)) {
+        result = await session.abortRankedMatch({ matchId, reason: 'user_exit' });
+        match = result?.match || {};
+      }
+      if (!terminal.includes(match.status) || !['paid', 'refunded', 'not_required'].includes(match.economy?.status)) {
+        throw new Error('server_settlement_pending');
+      }
+    }
+    // Never close/reinitialize the music app: reload only this game iframe.
+    await session.close();
+    await new Promise((resolve, reject) => {
+      const requestId = 'recovery_' + Date.now();
+      const timer = setTimeout(() => { cleanup(); reject(new Error('game_save_ack_timeout')); }, 8000);
+      const receive = event => {
+        if (event.source !== window.parent || event.data?.kind !== 'vitrina:game-host' || event.data?.bridgeId !== hostBridgeId) return;
+        const message = event.data;
+        if (message.type !== 'GC_SAVE_RESPONSE' || message.payload?.requestId !== requestId) return;
+        cleanup();
+        message.payload.ok ? resolve() : reject(new Error('game_draft_clear_rejected'));
+      };
+      const cleanup = () => { clearTimeout(timer); window.removeEventListener('message', receive); };
+      window.addEventListener('message', receive);
+      if (!postToHost('GC_SAVE_DATA', { requestId, key: 'matchDraft', data: null })) {
+        cleanup(); reject(new Error('game_draft_clear_send_failed'));
+      }
+    });
+    const url = new URL(window.location.href);
+    ['join', 'inviteFriend', 'room', 'roomId', 'roomSecret', 'code'].forEach(key => url.searchParams.delete(key));
+    window.location.replace(url.href);
+  } catch (error) {
+    // Keep the draft and identity so settlement can be retried, never claim refund locally.
+    window.alert('Сброс не завершён: ' + String(error?.message || 'recovery_failed') + '. Матч не удалён. Повторите позже.');
+    matchPersistence?.resumeDraft?.();
+    networkWatchdog?.resume?.();
+    recoveryBusy = false;
+    button.disabled = false;
+    button.textContent = previousText;
+    blocker.remove();
+  }
+};
 const bind = () => {
+  const recoveryButton = document.createElement('button');
+  recoveryButton.type = 'button';
+  recoveryButton.className = 'wh-btn secondary';
+  recoveryButton.textContent = 'Завершить / сбросить игру';
+  recoveryButton.style.cssText = 'position:fixed;bottom:8px;right:8px;z-index:1000;font-size:11px;padding:6px';
+  recoveryButton.addEventListener('click', () => recoverGame(recoveryButton));
+  document.body.appendChild(recoveryButton);
+
   $('collapse-btn')?.addEventListener('click', () => {
     postToHost('GC_COLLAPSE_GAME');
   });

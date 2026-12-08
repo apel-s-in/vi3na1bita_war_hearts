@@ -14,6 +14,7 @@ export const createMatchPersistence = ({
 }) => {
   let saveDraftTimer = 0;
   let draftRestored = false;
+  let suspended = false;
 
   const packBoard = board => board.map(row => row.map(cell => ({
     h: !!cell.ship,
@@ -165,6 +166,7 @@ export const createMatchPersistence = ({
 
   const saveMatchDraftNow = () => {
     clearTimeout(saveDraftTimer);
+    if (suspended) return;
 
     const active = ['setup', 'rps', 'player', 'computer', 'finished'].includes(state.phase);
     if (!active || !state.matchStats?.matchId) return;
@@ -180,12 +182,13 @@ export const createMatchPersistence = ({
   };
 
   const scheduleSaveMatchDraft = () => {
+    if (suspended) return;
     clearTimeout(saveDraftTimer);
     saveDraftTimer = setTimeout(saveMatchDraftNow, 350);
   };
 
   const restoreMatchDraft = () => {
-    if (draftRestored) return false;
+    if (draftRestored || suspended) return false;
 
     const draft = getSavedGameData('matchDraft');
 
@@ -209,7 +212,8 @@ export const createMatchPersistence = ({
     state.network = {
       ...state.network,
       ...(draft.network || {}),
-      active: draft.opponent?.type === 'network' || !!draft.network?.active
+      active: draft.opponent?.type === 'network' || !!draft.network?.active,
+      connected: false // transport readiness is never restored from disk
     };
     state.networkRps = {
       ...state.networkRps,
@@ -275,6 +279,8 @@ export const createMatchPersistence = ({
   };
 
   return {
+    suspendDraft: () => { suspended = true; clearTimeout(saveDraftTimer); },
+    resumeDraft: () => { suspended = false; },
     makeMatchDraft,
     saveMatchStats,
     saveMatchDraftNow,
