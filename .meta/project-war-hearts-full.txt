@@ -112,7 +112,7 @@ vi3na1bita_war_hearts/
 ├── index.html
 └── styles.css
 
-Сгенерировано: 2026-12-08 20:39:50 UTC
+Сгенерировано: 2026-12-09 22:10:47 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -848,6 +848,13 @@ window.addEventListener('message', e => {
     }
     postToHost('GC_REQUEST_SNAPSHOT');
     render();
+    return;
+  }
+  if (d.type === 'GC_OPEN_RECOVERY') {
+    const button = document.getElementById('recovery-btn');
+    if (button) {
+      sessionReady.then(ready => { if (ready) recoverGame(button); else showRecoveryDialog('Игровой мост не готов. Обновите игру и повторите.'); });
+    }
     return;
   }
   if (d.type === 'GC_SNAPSHOT') {
@@ -2041,10 +2048,31 @@ const render = () => {
     return;
   }
 };
+const showRecoveryDialog = (message, confirmAction = false) => new Promise(resolve => {
+  const overlay = document.createElement('div');
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', 'Восстановление игры');
+  overlay.style.cssText = 'position:fixed;inset:0;background:#000c;z-index:2147483647;display:grid;place-items:center;padding:16px';
+  const box = document.createElement('div');
+  box.style.cssText = 'background:#19182c;color:white;border:1px solid #8252ba;border-radius:16px;padding:20px;width:min(100%,360px);max-height:90vh;overflow:auto;box-sizing:border-box';
+  const title = document.createElement('h3'); title.textContent = 'Восстановление игры';
+  const text = document.createElement('p'); text.textContent = message;
+  const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'wh-btn secondary'; cancel.textContent = confirmAction ? 'Отмена' : 'Понятно';
+  const finish = value => { overlay.remove(); document.removeEventListener('keydown', onKey); resolve(value); };
+  const onKey = event => { if (event.key === 'Escape') { event.preventDefault(); finish(false); } };
+  cancel.onclick = () => finish(false);
+  box.append(title, text, cancel);
+  if (confirmAction) {
+    const accept = document.createElement('button'); accept.type = 'button'; accept.className = 'wh-btn'; accept.textContent = 'Запросить завершение'; accept.onclick = () => finish(true); box.appendChild(accept);
+  }
+  overlay.appendChild(box); document.body.appendChild(overlay); document.addEventListener('keydown', onKey); cancel.focus();
+});
 let recoveryBusy = false;
 const recoverGame = async button => {
   if (recoveryBusy) return;
-  if (!window.confirm('Завершить текущий рейтинговый матч? Сервер может засчитать выход/поражение по правилам игры. Музыка и данные приложения не очищаются.')) return;
+  recoveryBusy = true;
+  if (!await showRecoveryDialog('Завершить текущий рейтинговый матч? Сервер может засчитать выход/поражение по правилам игры. Музыка и данные приложения не очищаются.', true)) { recoveryBusy = false; return; }
   recoveryBusy = true;
   button.disabled = true;
   const previousText = button.textContent;
@@ -2092,7 +2120,7 @@ const recoverGame = async button => {
     window.location.replace(url.href);
   } catch (error) {
     // Keep the draft and identity so settlement can be retried, never claim refund locally.
-    window.alert('Сброс не завершён: ' + String(error?.message || 'recovery_failed') + '. Матч не удалён. Повторите позже.');
+    await showRecoveryDialog('Сброс не завершён: ' + String(error?.message || 'recovery_failed') + '. Возврат осколков не подтверждён. Данные матча сохраняются. Повторите позже.');
     matchPersistence?.resumeDraft?.();
     networkWatchdog?.resume?.();
     recoveryBusy = false;
@@ -2105,10 +2133,16 @@ const bind = () => {
   const recoveryButton = document.createElement('button');
   recoveryButton.type = 'button';
   recoveryButton.className = 'wh-btn secondary';
-  recoveryButton.textContent = 'Завершить / сбросить игру';
-  recoveryButton.style.cssText = 'position:fixed;bottom:8px;right:8px;z-index:1000;font-size:11px;padding:6px';
+  recoveryButton.id = 'recovery-btn';
+  recoveryButton.textContent = '↻';
+  recoveryButton.title = 'Завершить / сбросить игру';
+  recoveryButton.setAttribute('aria-label', 'Завершить / сбросить игру');
+  recoveryButton.className = 'wh-icon-btn';
+  recoveryButton.style.cssText = 'flex:0 0 34px;width:34px;height:34px;font-size:22px;padding:0';
   recoveryButton.addEventListener('click', () => recoverGame(recoveryButton));
-  document.body.appendChild(recoveryButton);
+  const anchor = $('collapse-btn') || $('back-btn');
+  if (anchor?.parentNode) anchor.parentNode.insertBefore(recoveryButton, anchor);
+  else document.body.appendChild(recoveryButton);
 
   $('collapse-btn')?.addEventListener('click', () => {
     postToHost('GC_COLLAPSE_GAME');
