@@ -55,7 +55,9 @@ window.addEventListener('message', e => {
   if (d.type === 'GC_OPEN_RECOVERY') {
     const button = document.getElementById('recovery-btn');
     if (button) {
-      sessionReady.then(ready => { if (ready) recoverGame(button); else showRecoveryDialog('Игровой мост не готов. Обновите игру и повторите.'); });
+      button.dataset.recoveryRequested = '1';
+      button.title = 'Нажмите, чтобы открыть восстановление игры';
+      button.classList.add('is-recovery-requested');
     }
     return;
   }
@@ -1268,7 +1270,7 @@ const showRecoveryDialog = (message, confirmAction = false) => new Promise(resol
   if (confirmAction) {
     const accept = document.createElement('button'); accept.type = 'button'; accept.className = 'wh-btn'; accept.textContent = 'Запросить завершение'; accept.onclick = () => finish(true); box.appendChild(accept);
   }
-  overlay.appendChild(box); document.body.appendChild(overlay); document.addEventListener('keydown', onKey); cancel.focus();
+  overlay.appendChild(box); document.body.appendChild(overlay); document.addEventListener('keydown', onKey);
 });
 let recoveryBusy = false;
 const recoverGame = async button => {

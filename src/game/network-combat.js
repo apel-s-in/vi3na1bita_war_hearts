@@ -269,7 +269,8 @@ export const createNetworkCombat = ({
           }
           setNetworkStatus('Серверный розыгрыш не завершён.', 'error');
           overlay.querySelectorAll('[data-choice]').forEach(item => {
-            item.disabled = false;
+            item.disabled = item.dataset.choice !== choice;
+            if (item.dataset.choice === choice) item.textContent = 'Повторить тот же выбор: ' + getChoiceLabel(choice);
           });
         }
         scheduleSaveMatchDraft();
