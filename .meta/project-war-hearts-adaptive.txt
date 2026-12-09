@@ -112,7 +112,7 @@ vi3na1bita_war_hearts/
 ├── index.html
 └── styles.css
 
-Сгенерировано: 2026-12-09 22:11:40 UTC
+Сгенерировано: 2026-12-09 22:35:27 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -853,7 +853,9 @@ window.addEventListener('message', e => {
   if (d.type === 'GC_OPEN_RECOVERY') {
     const button = document.getElementById('recovery-btn');
     if (button) {
-      sessionReady.then(ready => { if (ready) recoverGame(button); else showRecoveryDialog('Игровой мост не готов. Обновите игру и повторите.'); });
+      button.dataset.recoveryRequested = '1';
+      button.title = 'Нажмите, чтобы открыть восстановление игры';
+      button.classList.add('is-recovery-requested');
     }
     return;
   }
@@ -2066,7 +2068,7 @@ const showRecoveryDialog = (message, confirmAction = false) => new Promise(resol
   if (confirmAction) {
     const accept = document.createElement('button'); accept.type = 'button'; accept.className = 'wh-btn'; accept.textContent = 'Запросить завершение'; accept.onclick = () => finish(true); box.appendChild(accept);
   }
-  overlay.appendChild(box); document.body.appendChild(overlay); document.addEventListener('keydown', onKey); cancel.focus();
+  overlay.appendChild(box); document.body.appendChild(overlay); document.addEventListener('keydown', onKey);
 });
 let recoveryBusy = false;
 const recoverGame = async button => {
@@ -3715,7 +3717,8 @@ export const createNetworkCombat = ({
           }
           setNetworkStatus('Серверный розыгрыш не завершён.', 'error');
           overlay.querySelectorAll('[data-choice]').forEach(item => {
-            item.disabled = false;
+            item.disabled = item.dataset.choice !== choice;
+            if (item.dataset.choice === choice) item.textContent = 'Повторить тот же выбор: ' + getChoiceLabel(choice);
           });
         }
         scheduleSaveMatchDraft();
@@ -5229,7 +5232,7 @@ export class WarHeartsSession {
     this.onStatus({ label: 'bridge...', online: false });
     try {
       const url = new URL('/Games/common/network-bridge.js', window.location.href);
-      url.searchParams.set('rev', '20261208-diagnostics-9');
+      url.searchParams.set('rev', '20261210-rps-recovery-11');
       const mod = await import(url.href);
       const NetworkBridge = mod.NetworkBridge;
       this.bridge = new NetworkBridge({ gameId: this.gameId, playerId: this.player.id, displayName: this.player.name });
