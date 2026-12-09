@@ -213,7 +213,12 @@ export const createMatchPersistence = ({
       ...state.network,
       ...(draft.network || {}),
       active: draft.opponent?.type === 'network' || !!draft.network?.active,
-      connected: false // transport readiness is never restored from disk
+      connected: false, // transport readiness is never restored from disk
+      myReady: false,
+      peerReady: false,
+      rpsStarted: false,
+      status: 'offline',
+      text: 'Сохранённый матч не подключён. Проверьте расчёт и завершите его кнопкой перезапуска.'
     };
     state.networkRps = {
       ...state.networkRps,
@@ -257,7 +262,7 @@ export const createMatchPersistence = ({
 
     document.body.dataset.screen = state.screen;
 
-    if (state.phase === 'computer' && state.screen === 'battle' && !document.hidden) {
+    if (state.phase === 'computer' && state.opponent?.type !== 'network' && state.screen === 'battle' && !document.hidden) {
       scheduleComputerTurn();
     }
 

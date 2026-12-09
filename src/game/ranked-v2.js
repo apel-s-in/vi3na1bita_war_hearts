@@ -21,6 +21,7 @@ const randomHex = (bytes = 24) => {
 };
 const applyRankedMatch = (state, match = {}) => {
   const ranked = ensureRankedState(state);
+  ranked.preparationDeadlineAt = Number(match.preparationDeadlineAt) || ranked.preparationDeadlineAt || 0;
   ranked.serverStatus = String(match.status || ranked.serverStatus || '');
   ranked.settlement = match.settlement || ranked.settlement || null;
   ranked.rps = match.rps && typeof match.rps === 'object' ? { ...match.rps } : ranked.rps || null;
@@ -111,18 +112,27 @@ const runRankedRps = async ({
   if (current.firstPlayerId) return current;
   const round = Math.max(1, Number(current.rps?.round || 1));
   let attemptState = rpsChoices.get(ranked);
+  if (session.recovering || isRankedTerminal(current.serverStatus)) throw new Error('game_recovery_in_progress');
   if (!attemptState || attemptState.round !== round) {
+    if (current.rps?.committed) throw new Error('ranked_rps_choice_unavailable');
     const salt = randomHex(24);
     const commit = await sha256Hex([ranked.matchId, round, ranked.playerId, selected, salt].join(':'));
     attemptState = { round, selected, salt, commit, committed: false, revealed: false };
     rpsChoices.set(ranked, attemptState);
   }
   if (attemptState.selected !== selected) throw new Error('ranked_rps_choice_locked');
+  for (let n = 0; current.economy?.status !== 'funded' && n < attempts; n++) {
+    if (session.recovering || isRankedTerminal(current.serverStatus)) throw new Error('game_recovery_in_progress');
+    await wait(intervalMs);
+    if (!document.hidden) current = await refreshRankedMatchStatus({ state, session });
+  }
+  if (current.economy?.status !== 'funded') throw new Error('ranked_escrow_not_funded');
   const { salt, commit } = attemptState;
   let response = attemptState.committed ? {} : await session.commitRankedRps({ matchId: ranked.matchId, round, commit });
   attemptState.committed = true;
   applyRankedMatch(state, response?.match || {});
   for (let attempt = 0; attempt < attempts; attempt++) {
+    if (session.recovering || isRankedTerminal(ranked.serverStatus)) throw new Error('game_recovery_in_progress');
     if (ranked.firstPlayerId || ranked.rps?.canReveal) break;
     if (document.hidden) {
       await wait(Math.max(intervalMs, 1800));
@@ -139,6 +149,7 @@ const runRankedRps = async ({
   attemptState.revealed = true;
   applyRankedMatch(state, response?.match || {});
   for (let attempt = 0; attempt < attempts; attempt++) {
+    if (session.recovering || isRankedTerminal(ranked.serverStatus)) throw new Error('game_recovery_in_progress');
     if (ranked.firstPlayerId || ranked.rps?.roundStatus === 'draw' || Number(ranked.rps?.round || 1) > round) break;
     if (document.hidden) {
       await wait(Math.max(intervalMs, 1800));
@@ -179,7 +190,15 @@ export const abortRankedMatch = async ({ state, session, reason = 'disconnect' }
   }
   return ranked;
 };
-export const refreshRankedMatchStatus = async ({ state, session } = {}) => {
+const statusTasks = new WeakMap();
+export const refreshRankedMatchStatus = ({ state, session } = {}) => {
+  if (statusTasks.has(state)) return statusTasks.get(state);
+  const run = readRankedMatchStatus({ state, session });
+  statusTasks.set(state, run);
+  run.then(() => { if (statusTasks.get(state) === run) statusTasks.delete(state); }, () => { if (statusTasks.get(state) === run) statusTasks.delete(state); });
+  return run;
+};
+const readRankedMatchStatus = async ({ state, session } = {}) => {
   const ranked = ensureRankedState(state);
   if (!ranked.matchId) return ranked;
   const response = await session.getRankedMatchStatus(ranked.matchId);

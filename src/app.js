@@ -1283,6 +1283,7 @@ const recoverGame = async button => {
   button.textContent = 'Завершаем…';
   matchPersistence?.suspendDraft?.();
   networkWatchdog?.pause?.();
+  session.suspendGameRequests?.();
   const blocker = document.createElement('div');
   blocker.style.cssText = 'position:fixed;inset:0;background:#000b;z-index:2147483646;display:grid;place-items:center;color:white';
   blocker.textContent = 'Проверяем завершение матча. Не закрывайте игру…';
@@ -1319,12 +1320,14 @@ const recoverGame = async button => {
         cleanup(); reject(new Error('game_draft_clear_send_failed'));
       }
     });
+    postToHost('GC_CLEAR_JOIN_INTENT', {});
     const url = new URL(window.location.href);
     ['join', 'inviteFriend', 'room', 'roomId', 'roomSecret', 'code'].forEach(key => url.searchParams.delete(key));
     window.location.replace(url.href);
   } catch (error) {
     // Keep the draft and identity so settlement can be retried, never claim refund locally.
     await showRecoveryDialog('Сброс не завершён: ' + String(error?.message || 'recovery_failed') + '. Возврат осколков не подтверждён. Данные матча сохраняются. Повторите позже.');
+    session.resumeGameRequests?.();
     matchPersistence?.resumeDraft?.();
     networkWatchdog?.resume?.();
     recoveryBusy = false;

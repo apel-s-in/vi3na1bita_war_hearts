@@ -19,7 +19,7 @@ export class WarHeartsSession {
     this.onStatus({ label: 'bridge...', online: false });
     try {
       const url = new URL('/Games/common/network-bridge.js', window.location.href);
-      url.searchParams.set('rev', '20261210-rps-recovery-11');
+      url.searchParams.set('rev', '20261210-room-lifecycle-12');
       const mod = await import(url.href);
       const NetworkBridge = mod.NetworkBridge;
       this.bridge = new NetworkBridge({ gameId: this.gameId, playerId: this.player.id, displayName: this.player.name });
@@ -269,12 +269,10 @@ export class WarHeartsSession {
     }
     return this.bridge.sendGameInvite({ toFriendId, gameId: this.gameId, roomId, roomSecret });
   }
+  suspendGameRequests() { this.recovering = true; this.bridge?.suspendGameRequests?.(); }
+  resumeGameRequests() { this.recovering = false; this.bridge?.resumeGameRequests?.(); }
   async close() {
-    try {
-      await this.bridge?.close?.();
-    } catch {
-      // ignore bridge close errors
-    }
+    await this.bridge?.close?.();
     this.ready = false;
     this.room = null;
     this.onStatus({ label: 'offline', online: false });
