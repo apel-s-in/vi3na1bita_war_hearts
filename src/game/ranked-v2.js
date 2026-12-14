@@ -108,7 +108,9 @@ const runRankedRps = async ({
   if (!ranked.matchId || !ranked.playerId) {
     throw new Error('ranked_match_not_prepared');
   }
-  let current = await refreshRankedMatchStatus({ state, session });
+  // A mutation response already contains server-authoritative RPS/economy.
+  let current = ranked.rps && ranked.economy?.status === 'funded'
+    ? ranked : await refreshRankedMatchStatus({ state, session });
   if (current.firstPlayerId) return current;
   const round = Math.max(1, Number(current.rps?.round || 1));
   let attemptState = rpsChoices.get(ranked);
