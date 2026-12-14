@@ -1290,20 +1290,37 @@ const recoverGame = async button => {
   document.body.appendChild(blocker);
   try {
     const matchId = state.ranked?.matchId;
+    let detachedPending = false;
     if (matchId) {
       let result = await session.getRankedMatchStatus(matchId);
       let match = result?.match || {};
       const terminal = ['settled', 'forfeited', 'disputed', 'aborted', 'refunded'];
-      if (!terminal.includes(match.status)) {
+      if (!terminal.includes(match.status) && match.status !== 'settling') {
         result = await session.abortRankedMatch({ matchId, reason: 'user_exit' });
         match = result?.match || {};
       }
       if (!terminal.includes(match.status) || !['paid', 'refunded', 'not_required'].includes(match.economy?.status)) {
-        throw new Error('server_settlement_pending');
+        if (!terminal.includes(match.status) && match.status !== 'settling') throw new Error('server_settlement_pending');
+        if (!await showRecoveryDialog('Серверный расчёт старого матча не завершён. Можно убрать его с игрового экрана, сохранив локальную копию для разбора. Это НЕ возврат осколков и НЕ отмена результата. Продолжить?', true)) throw new Error('pending_match_kept');
+        const draft = { ...matchPersistence.makeMatchDraft(), pendingSettlement: { matchId, status: match.status, economy: match.economy, archivedAt: Date.now() } };
+        await new Promise((resolve, reject) => {
+          const requestId = 'pending_' + Date.now();
+          const cleanup = () => { clearTimeout(timer); window.removeEventListener('message', receive); };
+          const receive = event => {
+            if (event.source !== window.parent || event.data?.kind !== 'vitrina:game-host' || event.data?.bridgeId !== hostBridgeId || event.data?.type !== 'GC_ARCHIVE_RESPONSE' || event.data?.payload?.requestId !== requestId) return;
+            cleanup(); event.data.payload.ok ? resolve() : reject(new Error(event.data.payload.error || 'archive_failed'));
+          };
+          const timer = setTimeout(() => { cleanup(); reject(new Error('archive_timeout')); }, 8000);
+          window.addEventListener('message', receive);
+          if (!postToHost('GC_ARCHIVE_PENDING_MATCH', { requestId, draft })) { cleanup(); reject(new Error('archive_failed')); }
+        });
+        detachedPending = true;
       }
     }
     // Never close/reinitialize the music app: reload only this game iframe.
-    await session.close();
+    try { await session.close(); } catch (error) {
+      if (!detachedPending) throw error; // terminal evidence archived, room lease will expire without retries
+    }
     await new Promise((resolve, reject) => {
       const requestId = 'recovery_' + Date.now();
       const timer = setTimeout(() => { cleanup(); reject(new Error('game_save_ack_timeout')); }, 8000);
