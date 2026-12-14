@@ -39,6 +39,7 @@ export const createNetworkCombat = ({
 }) => {
   let shotSeq = 0;
   let readyRetryTimer = 0;
+  let echoedReadyForMatch = "";
   const setNetworkStatus = (text, status = 'info') => {
     state.network.active = state.opponent?.type === 'network' || !!state.network.active;
     state.network.status = status;
@@ -57,6 +58,7 @@ export const createNetworkCombat = ({
     state.network.active = true;
   };
   const resetNetworkRound = () => {
+    echoedReadyForMatch = "";
     clearTimeout(readyRetryTimer);
     readyRetryTimer = 0;
     shotSeq = 0;
@@ -679,6 +681,15 @@ export const createNetworkCombat = ({
           recordTurnViolation(state, 'peer_ready_value_invalid', { ready: msg.payload?.ready });
           setNetworkStatus('Некорректное подтверждение готовности.', 'error');
           break;
+        }
+        // READY may arrive after our first READY was rejected by a peer that
+        // had not obtained the authoritative server matchId yet. Replay both
+        // prerequisites once; never adopt a matchId from a peer message.
+        if (state.network.myReady && state.network.myCommitSent &&
+            echoedReadyForMatch !== state.matchStats.matchId) {
+          echoedReadyForMatch = state.matchStats.matchId;
+          session.sendBoardCommit({ matchId: state.matchStats.matchId, commitHash: state.fairPlay.myCommitHash, algorithm: 'sha256' });
+          session.sendReady({ matchId: state.matchStats.matchId, ready: true });
         }
         state.network.peerReady = true;
         addSystemMessage('Соперник готов к бою.');
