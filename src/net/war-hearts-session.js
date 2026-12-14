@@ -19,12 +19,13 @@ export class WarHeartsSession {
     this.onStatus({ label: 'bridge...', online: false });
     try {
       const url = new URL('/Games/common/network-bridge.js', window.location.href);
-      url.searchParams.set('rev', '20261210-invite-idle-13');
+      url.searchParams.set('rev', '20261214-stability-14');
       const mod = await import(url.href);
       const NetworkBridge = mod.NetworkBridge;
       this.bridge = new NetworkBridge({ gameId: this.gameId, playerId: this.player.id, displayName: this.player.name });
       this.bridge.onStatus = info => {
         if (info?.ice) this.onIceDiagnostics(info.ice);
+        if (info?.transient && this.bridge?.dataChannel?.readyState === 'open') info = { ...info, online: true };
         this.onStatus(info);
       };
       this.bridge.onIceDiagnostics = info => this.onIceDiagnostics(info);

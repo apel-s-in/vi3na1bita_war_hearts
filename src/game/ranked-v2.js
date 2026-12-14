@@ -68,7 +68,7 @@ export const prepareRankedMatch = ({ state, session } = {}) => {
       state.matchStats.matchId = ranked.matchId;
     }
     // matchId alone does not mean the stake request succeeded.
-    if (!['locking', 'funded'].includes(ranked.economy?.status)) {
+    if (ranked.economy?.status !== 'funded') {
       const response = await session.prepareRankedStake(ranked.matchId);
       if (ensureRankedState(state) !== ranked) throw new Error('ranked_state_changed');
       applyRankedMatch(state, response?.match || {});
@@ -98,7 +98,7 @@ const runRankedRps = async ({
   session,
   choice,
   attempts = 10,
-  intervalMs = 3000
+  intervalMs = 6000
 } = {}) => {
   const ranked = ensureRankedState(state);
   const selected = String(choice || '');
@@ -130,7 +130,7 @@ const runRankedRps = async ({
   const { salt, commit } = attemptState;
   let response = attemptState.committed ? {} : await session.commitRankedRps({ matchId: ranked.matchId, round, commit });
   attemptState.committed = true;
-  applyRankedMatch(state, response?.match || {});
+  if (response?.match) applyRankedMatch(state, response.match);
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (session.recovering || isRankedTerminal(ranked.serverStatus)) throw new Error('game_recovery_in_progress');
     if (ranked.firstPlayerId || ranked.rps?.canReveal) break;
@@ -147,7 +147,7 @@ const runRankedRps = async ({
   }
   response = attemptState.revealed ? {} : await session.revealRankedRps({ matchId: ranked.matchId, round, choice: selected, salt });
   attemptState.revealed = true;
-  applyRankedMatch(state, response?.match || {});
+  if (response?.match) applyRankedMatch(state, response.match);
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (session.recovering || isRankedTerminal(ranked.serverStatus)) throw new Error('game_recovery_in_progress');
     if (ranked.firstPlayerId || ranked.rps?.roundStatus === 'draw' || Number(ranked.rps?.round || 1) > round) break;
