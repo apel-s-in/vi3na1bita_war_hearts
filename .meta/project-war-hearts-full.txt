@@ -112,7 +112,7 @@ vi3na1bita_war_hearts/
 ├── index.html
 └── styles.css
 
-Сгенерировано: 2026-12-14 20:15:44 UTC
+Сгенерировано: 2026-12-14 20:51:04 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -4651,8 +4651,7 @@ export const submitRankedMatch = async ({ state, session } = {}) => {
   try {
     const response = await session.submitRankedMatch({ matchId: ranked.matchId, submission: await buildRankedSubmission(state) });
     const match = response?.match || {};
-    ranked.serverStatus = String(match.status || '');
-    ranked.settlement = match.settlement || null;
+    applyRankedMatch(state, match);
     ranked.submitStatus = match.status === 'settled' ? 'settled' : match.status === 'disputed' ? 'disputed' : 'submitted';
     if (ranked.submitStatus === 'submitted') {
       await waitForRankedSettlement({ state, session });
@@ -5167,9 +5166,16 @@ export const ensureNetworkTurnState = state => {
 };
 export const recordTurnViolation = (state, reason, details = {}) => {
   const turn = ensureNetworkTurnState(state);
-  turn.ok = false;
-  turn.note = reason;
-  turn.violations = trimList([...turn.violations, makeViolation(reason, details)]);
+  // Match routing and readiness validation are not shot-order violations.
+  // Retain them separately; never accept the rejected message.
+  const synchronization = ['network_match_id_mismatch', 'peer_ready_value_invalid', 'board_commit_invalid', 'casual_network_mode_forbidden'].includes(reason);
+  if (synchronization) {
+    turn.synchronizationWarnings = trimList([...(turn.synchronizationWarnings || []), makeViolation(reason, details)]);
+  } else {
+    turn.ok = false;
+    turn.note = reason;
+    turn.violations = trimList([...turn.violations, makeViolation(reason, details)]);
+  }
   return { ok: false, reason, details };
 };
 export const canSendNetworkShot = ({ state, x, y }) => {
@@ -5645,7 +5651,7 @@ const renderFairPlay = state => {
   const enemyLayoutBad = fp.enemyLayoutOk === false;
   const transcriptBad = fp.enemyTranscriptOk === false || shots.enemyTranscriptOk === false;
   const turnBad = turn.ok === false;
-  const enemyOk = fp.enemyLayoutOk === true && fp.enemyCommitOk !== false && !transcriptBad && !turnBad;
+  const enemyOk = fp.enemyLayoutOk === true && fp.enemyCommitOk === true && !transcriptBad;
   const transcriptOk = fp.enemyTranscriptOk === true || shots.enemyTranscriptOk === true;
 
   const ranked = state.ranked || {};
@@ -5697,6 +5703,7 @@ const renderFairPlay = state => {
           <b>${economy.status || 'locking'}</b>
         </div>
       ` : ''}
+      ${(turn.synchronizationWarnings || []).length ? `<p>Отклонено событий синхронизации: ${turn.synchronizationWarnings.length}. Последнее: ${String(turn.synchronizationWarnings.at(-1)?.reason || '').replace(/[^a-z_]/g, '')}</p>` : ''}
       <p>${turnBad
         ? `Turn guard: ${turn.note || 'есть нарушение очередности.'}`
         : ranked.error ||
