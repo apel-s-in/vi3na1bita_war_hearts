@@ -284,6 +284,7 @@ export class WarHeartsSession {
     if (!b) throw new Error('network_bridge_unavailable');
     if (b.connected) return true;
     // Server validates the original peer identity and room before creating transport.
+    await b._req('game_resume', {roomId:saved.roomId});
     const checked = await b._req('signal_poll', { roomId:saved.roomId, roomSecret:saved.roomSecret, peerId:saved.peerId });
     if (!checked?.ok) throw new Error(checked?.reason || 'room_closed');
     Object.assign(b, {roomId:saved.roomId,roomSecret:saved.roomSecret,peerId:saved.peerId,

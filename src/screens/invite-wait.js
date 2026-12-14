@@ -57,7 +57,7 @@ el.innerHTML = `
     <div class="wh-actions">
       ${url && !isDirect ? `<button class="wh-btn" type="button" data-act="share">Поделиться ссылкой</button>` : ''}
       ${url && !isDirect ? `<button class="wh-btn secondary" type="button" data-act="copy">Скопировать</button>` : ''}
-      <button class="wh-btn secondary" type="button" data-act="extend">Продлить на 2 минуты</button>
+      <button hidden class="wh-btn secondary" type="button" data-act="extend">Продлить на 2 минуты</button>
       ${url ? '' : '<p class="wh-history-empty">Сетевой бой недоступен. Для тренировки вернитесь и выберите компьютер.</p>'}
       <button class="wh-btn secondary" type="button" data-act="menu">Отменить</button>
     </div>

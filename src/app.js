@@ -253,6 +253,7 @@ const finishMatch = (result, message) => {
   revealFinalBoards();
   addSystemMessage(message);
   addSystemMessage('Расстановки раскрыты. Проверка правил завершена.');
+  if (state.soloRoom) { state.soloRoom = false; session.close().catch(() => {}); clearMatchDraft(); }
   if (state.opponent?.type === 'network') {
     networkCombat?.sendMatchFinished(result);
     networkCombat?.sendBoardReveal();
@@ -497,6 +498,19 @@ matchPersistence = createMatchPersistence({
   createMatchStats,
   render: () => render(),
   openTurnDuel: () => openTurnDuel(),
+  saveCloudDraft: draft => {
+    if (!session.bridge?.roomId) return;
+    state.pendingCloudDraft = draft;
+    if (state.cloudDraftTimer || state.cloudDraftSaving) return;
+    state.cloudDraftTimer = setTimeout(async () => {
+      state.cloudDraftTimer = 0; state.cloudDraftSaving = true;
+      const data = state.pendingCloudDraft;
+      const roomId = session.bridge.roomId;
+      try { await session.bridge._req('game_draft',{write:true,draft:data,roomId}); }
+      catch(error) { console.warn('[GameDraft]',error.message); }
+      finally { state.cloudDraftSaving = false; }
+    }, 5000);
+  },
   getTransport: () => session.getTransportSnapshot(),
   onDiscardFinalized: draft => {
     const saved = draft?.transport;
@@ -625,6 +639,7 @@ const performPlayerShot = (x, y, { auto = false } = {}) => {
     networkCombat?.shoot(x, y);
     return;
   }
+  if (state.restoredDraft) { toast('Нажмите «Продолжить» для восстановления игры'); return; }
   if (state.phase !== 'player' || state.phase === 'finished') return;
   const cell = state.enemyBoard[y]?.[x];
   if (!cell || cell.status) {
@@ -708,6 +723,8 @@ const setScreen = screen => {
         inviteTimer = 0;
 
         session.close?.().catch(() => null);
+        clearMatchDraft();
+        state.phase = 'idle';
         state.invite = null;
         state.opponent = null;
         state.network.active = false;
@@ -890,8 +907,8 @@ const actions = {
       const invite = await session.createInvite({
         createJoinToken: false
       });
-      await session.sendGameInvite({ toFriendId: friendId, roomId: invite.roomId, roomSecret: invite.roomSecret });
-      state.invite = { id: invite.id || invite.roomId || `invite_${Date.now().toString(36)}`, roomId: invite.roomId || '', roomSecret: invite.roomSecret || '', url: invite.url || '', expiresAt: Date.now() + INVITE_TTL_MS, isDirectPush: true };
+      const sent = await session.sendGameInvite({ toFriendId: friendId, roomId: invite.roomId, roomSecret: invite.roomSecret });
+      state.invite = { id: invite.id || invite.roomId || `invite_${Date.now().toString(36)}`, roomId: invite.roomId || '', roomSecret: invite.roomSecret || '', url: invite.url || '', expiresAt: sent.expiresAt || Date.now() + INVITE_TTL_MS, isDirectPush: true };
       state.network.active = true;
       state.network.connected = false;
       state.network.status = 'waiting';
@@ -900,7 +917,9 @@ const actions = {
       state.network.lastEventAt = Date.now();
       toast('Приглашение отправлено');
       setScreen('invite');
+      await session.bridge._req('game_draft',{write:true,roomId:invite.roomId,draft:{gameId:GAME_ID,kind:'invitation',invite:state.invite,transport:session.getTransportSnapshot(),savedAt:Date.now()}});
     } catch (err) {
+      await session.close().catch(() => {});
       toast(`Ошибка: ${err.message}`);
     }
   },
@@ -990,10 +1009,16 @@ const actions = {
     toast('Приглашение продлено');
     render();
   },
-  cancelInvite() {
+  async cancelInvite() {
     markLaunchCancelled();
     stripLaunchParams();
-    session.close?.();
+    try {
+      if (!session.bridge?.roomId && state.savedTransport?.roomId) {
+        await session.bridge._req('game_resume',{roomId:state.savedTransport.roomId});
+        Object.assign(session.bridge,{roomId:state.savedTransport.roomId,roomSecret:state.savedTransport.roomSecret,closed:false});
+      }
+      await session.close();
+    } catch(error) { toast(error.message); return; }
     state.invite = null;
     state.opponent = null;
     state.phase = 'idle';
@@ -1003,15 +1028,25 @@ const actions = {
     state.network.text = '';
     state.network.peerName = '';
     state.network.lastEventAt = Date.now();
+    clearTimeout(state.cloudDraftTimer); state.cloudDraftTimer=0; state.savedTransport=null; state.restoredDraft=false;
     clearMatchDraft();
     toast('Приглашение отменено');
     setScreen('opponents');
   },
-  startComputerGame() {
+  async startComputerGame() {
+    try {
+      if (!(await sessionReady)) throw new Error('Сеть недоступна: не удалось проверить игровую комнату');
+      if (session.bridge?.roomId) throw new Error('Сначала завершите или продолжите текущую игру');
+      const room = await session.bridge._req('room_create',{solo:true});
+      Object.assign(session.bridge,{roomId:room.roomId,roomSecret:room.roomSecret,peerId:room.hostPeerId,role:'host',closed:false});
+      state.soloRoom = true;
+    } catch(error) { toast(error.message); return; }
+
     state.opponent = { id: 'computer_preview', name: 'Компьютер', title: 'Случайный стрелок', type: 'computer' };
     state.phase = 'setup';
     setScreen('field');
     toast('Игра с компьютером. Расставьте корабли.');
+    resetMatchStats(); saveMatchDraftNow();
   },
   shootCell(x, y) {
     if (state.phase !== 'player' || state.phase === 'finished') return;
@@ -1255,6 +1290,15 @@ const render = () => {
       continueButton.disabled = true;
       try {
         await sessionReady;
+        if (!state.ranked?.matchId && state.savedTransport?.roomId) {
+          if (state.opponent?.type === 'computer') {
+            await session.bridge._req('game_resume',{roomId:state.savedTransport.roomId});
+            Object.assign(session.bridge,state.savedTransport,{closed:false});
+            state.soloRoom=true; state.restoredDraft=false; render(); return;
+          }
+          await session.resumeSavedRoom(state.savedTransport);
+          state.restoredDraft=false; render(); return;
+        }
         if (!state.ranked?.matchId) throw new Error('Нет серверного матча для восстановления');
         const response = await session.getRankedMatchStatus(state.ranked.matchId);
         const match = response?.match || {};
@@ -1521,6 +1565,11 @@ const bind = () => {
     });
   });
   session.onStatus = info => {
+    if (state.screen === 'invite' && /room_closed|room_invite_expired/.test(String(info?.error || ''))) {
+      clearMatchDraft(); state.invite = null; state.phase = 'idle'; state.network.active=false;
+      session.close().catch(()=>{}); toast('Приглашение закрыто: отказ, отмена или истечение срока'); setScreen('opponents'); return;
+    }
+
     if (state.network?.active) {
       const label = String(info?.label || '');
       state.network.status = info?.online ? 'ready' : label.includes('err') || label.includes('failed') ? 'error' : state.network.status || 'waiting';
@@ -1660,6 +1709,19 @@ sessionReady = waitForHostBridge()
     if (!ready) {
       throw new Error(session.lastError || 'network_bridge_init_failed');
     }
+    // Server owns the only account-wide recoverable draft. Launch links must not restore another match.
+    try {
+      const stored = await session.bridge._req('game_draft',{});
+      if (stored?.draft?.kind === 'invitation' && !new URLSearchParams(window.location.search).has('inviteFriend') && !new URLSearchParams(window.location.search).has('join')) {
+        state.invite=stored.draft.invite; state.savedTransport=stored.draft.transport;
+        state.restoredDraft=true; state.screen='invite'; render();
+      }
+      if (stored?.draft && !new URLSearchParams(window.location.search).has('inviteFriend') && !new URLSearchParams(window.location.search).has('join')) {
+        state.snapshot = {...state.snapshot,gameData:{...(state.snapshot?.gameData || {}),war_hearts_matchDraft:stored.draft}};
+        state.cloudDraftLoaded = true;
+        restoreMatchDraft();
+      }
+    } catch(error) { toast('Не удалось проверить сохранённую игру: '+error.message); }
     const params = new URLSearchParams(window.location.search);
     if (params.get('join')) {
       state.network.active = true;

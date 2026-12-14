@@ -11,6 +11,7 @@ export const createMatchPersistence = ({
   render,
   openTurnDuel,
   scheduleComputerTurn,
+  saveCloudDraft = () => {},
   getTransport = () => null,
   onFinalized = () => {},
   onDiscardFinalized = () => {}
@@ -171,11 +172,13 @@ export const createMatchPersistence = ({
   const saveMatchDraftNow = () => {
     clearTimeout(saveDraftTimer);
     if (suspended) return;
+    if (state.phase === 'finished' && state.opponent?.type === 'computer') { saveMatchStats(); postToHost('GC_SAVE_DATA',{key:'matchDraft',data:null}); return; }
 
     const active = ['setup', 'rps', 'player', 'computer', 'finished'].includes(state.phase);
     if (!active || !state.matchStats?.matchId) return;
 
     const draft = makeMatchDraft();
+    saveCloudDraft(draft);
 
     postToHost('GC_SAVE_DATA', {
       key: 'matchDraft',
