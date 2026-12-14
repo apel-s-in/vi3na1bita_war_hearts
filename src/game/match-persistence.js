@@ -10,7 +10,10 @@ export const createMatchPersistence = ({
   createMatchStats,
   render,
   openTurnDuel,
-  scheduleComputerTurn
+  scheduleComputerTurn,
+  getTransport = () => null,
+  onFinalized = () => {},
+  onDiscardFinalized = () => {}
 }) => {
   let saveDraftTimer = 0;
   let draftRestored = false;
@@ -35,6 +38,7 @@ export const createMatchPersistence = ({
   const makeMatchDraft = () => ({
     v: 1,
     gameId,
+    transport: getTransport(),
     savedAt: Date.now(),
     screen: state.screen,
     phase: state.phase,
@@ -179,6 +183,11 @@ export const createMatchPersistence = ({
     });
 
     if (state.phase === 'finished') saveMatchStats();
+    if (state.network?.ranked === true && isRankedTerminal(state.ranked?.serverStatus) && isRankedEconomyFinal(state.ranked?.economy?.status)) {
+      clearTimeout(saveDraftTimer);
+      postToHost('GC_SAVE_DATA', { key: 'matchDraft', data: null });
+      onFinalized();
+    }
   };
 
   const scheduleSaveMatchDraft = () => {
@@ -190,6 +199,9 @@ export const createMatchPersistence = ({
   const restoreMatchDraft = () => {
     if (draftRestored || suspended) return false;
 
+    // Snapshot delivery must never replace a running transport or a new match.
+    if (state.network?.connected || state.network?.sessionRoomId) { draftRestored = true; return false; }
+    draftRestored = true; // only the initial snapshot may restore; later snapshots are save acknowledgements
     const draft = getSavedGameData('matchDraft');
 
     if (!draft || draft.gameId !== gameId || !draft.matchStats?.matchId) return false;
@@ -197,7 +209,13 @@ export const createMatchPersistence = ({
     if (Date.now() - Number(draft.savedAt || 0) > 24 * 60 * 60 * 1000) return false;
 
     draftRestored = true;
-
+    if (draft.network?.ranked === true && isRankedTerminal(draft.ranked?.serverStatus) && isRankedEconomyFinal(draft.ranked?.economy?.status)) {
+      postToHost('GC_SAVE_DATA', { key: 'matchDraft', data: null });
+      onDiscardFinalized(draft);
+      return false;
+    }
+    state.savedTransport = draft.transport || null;
+    state.restoredDraft = true;
     state.screen = draft.screen || 'battle';
     state.phase = draft.phase;
     state.result = draft.result || '';
@@ -213,12 +231,13 @@ export const createMatchPersistence = ({
       ...state.network,
       ...(draft.network || {}),
       active: draft.opponent?.type === 'network' || !!draft.network?.active,
+      sessionRoomId: '',
       connected: false, // transport readiness is never restored from disk
       myReady: false,
       peerReady: false,
       rpsStarted: false,
       status: 'offline',
-      text: 'Сохранённый матч не подключён. Проверьте расчёт и завершите его кнопкой перезапуска.'
+      text: 'Незаконченный бой. Нажмите «Продолжить» для проверки состояния и подключения.'
     };
     state.networkRps = {
       ...state.networkRps,

@@ -270,6 +270,35 @@ export class WarHeartsSession {
     }
     return this.bridge.sendGameInvite({ toFriendId, gameId: this.gameId, roomId, roomSecret });
   }
+  getTransportSnapshot() {
+    const b = this.bridge;
+    if (!b?.roomId) return null;
+    return { roomId: b.roomId, roomSecret: b.roomSecret, peerId: b.peerId,
+      remotePeerId: b.remotePeerId, role: b.role, localOnly: b.forceLocalOnly, ranked: b.ranked };
+  }
+  async resumeSavedRoom(saved) {
+    if (!saved?.roomId || !saved?.roomSecret || !saved?.peerId || !['host','guest'].includes(saved.role)) {
+      throw new Error('В этом сохранении нет данных подключения. Завершите бой через восстановление.');
+    }
+    const b = this.bridge;
+    if (!b) throw new Error('network_bridge_unavailable');
+    if (b.connected) return true;
+    // Server validates the original peer identity and room before creating transport.
+    const checked = await b._req('signal_poll', { roomId:saved.roomId, roomSecret:saved.roomSecret, peerId:saved.peerId });
+    if (!checked?.ok) throw new Error(checked?.reason || 'room_closed');
+    Object.assign(b, {roomId:saved.roomId,roomSecret:saved.roomSecret,peerId:saved.peerId,
+      remotePeerId:saved.remotePeerId,role:saved.role,forceLocalOnly:!!saved.localOnly,
+      ranked:true,closed:false,recovering:false});
+    this.room = { ...saved, ranked:true };
+    b._initPeer();
+    if (saved.role === 'guest') {
+      b._bindDataChannel(b.peer.createDataChannel('game',{ordered:true}));
+      await b._makeAndSendOffer('resume');
+    }
+    b._startPolling(2000);
+    this.onRoom(this.room);
+    return true;
+  }
   suspendGameRequests() { this.recovering = true; this.bridge?.suspendGameRequests?.(); }
   resumeGameRequests() { this.recovering = false; this.bridge?.resumeGameRequests?.(); }
   async close() {

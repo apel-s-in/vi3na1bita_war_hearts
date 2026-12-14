@@ -551,6 +551,11 @@ export const createNetworkCombat = ({
   };
   const requestRematch = () => {
     if (state.opponent?.type !== 'network') return false;
+    if (!state.network.connected) {
+      setScreen('opponents');
+      toast?.('Бой завершён. Создайте новую комнату для реванша.');
+      return false;
+    }
     if (!state.snapshot?.user?.yandexLinked) {
       requestHostAuth?.('ranked_rematch');
       toast?.('Для рейтингового реванша войдите через Яндекс');

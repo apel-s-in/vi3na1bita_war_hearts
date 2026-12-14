@@ -101,7 +101,25 @@ let sessionReady = Promise.resolve(false);
 let lanJoinPromise = null;
 const saveMatchDraftNow = () => matchPersistence?.saveMatchDraftNow();
 const scheduleSaveMatchDraft = () => matchPersistence?.scheduleSaveMatchDraft();
-const restoreMatchDraft = () => matchPersistence?.restoreMatchDraft() || false;
+const restoreMatchDraft = () => {
+  const restored = matchPersistence?.restoreMatchDraft() || false;
+  if (restored && state.network?.ranked && state.ranked?.matchId) {
+    const restoredRanked = state.ranked;
+    Promise.resolve(sessionReady).then(async ready => {
+      if (!ready || state.ranked !== restoredRanked || !state.restoredDraft) return;
+      const response = await session.getRankedMatchStatus(restoredRanked.matchId);
+      if (state.ranked !== restoredRanked || !state.restoredDraft) return;
+      const match = response?.match || {};
+      restoredRanked.serverStatus = match.status || restoredRanked.serverStatus;
+      restoredRanked.economy = match.economy || restoredRanked.economy;
+      restoredRanked.settlement = match.settlement || restoredRanked.settlement;
+      if (['settled','forfeited','disputed','aborted','refunded'].includes(match.status) && ['paid','refunded','not_required'].includes(match.economy?.status)) {
+        state.phase = 'finished'; state.restoredDraft = false; saveMatchDraftNow(); render();
+      }
+    }).catch(() => {});
+  }
+  return restored;
+};
 const clearMatchDraft = () => matchPersistence?.clearMatchDraft();
 let launchCancelled = false;
 const isLaunchCancelled = () => launchCancelled;
@@ -479,6 +497,28 @@ matchPersistence = createMatchPersistence({
   createMatchStats,
   render: () => render(),
   openTurnDuel: () => openTurnDuel(),
+  getTransport: () => session.getTransportSnapshot(),
+  onDiscardFinalized: draft => {
+    const saved = draft?.transport;
+    if (saved?.roomId && saved?.roomSecret) {
+      Promise.resolve(sessionReady).then(ready => ready && session.bridge?._req('room_close', { roomId:saved.roomId, roomSecret:saved.roomSecret })).catch(() => {});
+    }
+  },
+  onFinalized: () => {
+    const id = state.ranked?.matchId;
+    if (!id || state.closedMatchId === id) return;
+    state.closedMatchId = id;
+    state.network.active = false;
+    state.network.connected = false;
+    state.network.sessionRoomId = '';
+    networkWatchdog?.pause?.();
+    const oldTransport = session.getTransportSnapshot() || state.savedTransport;
+    if (!session.getTransportSnapshot() && oldTransport?.roomId) {
+      session.bridge?._req('room_close', {roomId:oldTransport.roomId, roomSecret:oldTransport.roomSecret}).catch(() => {});
+    }
+    state.savedTransport = null;
+    session.close().catch(() => {});
+  },
   scheduleComputerTurn: () => {
     clearTimeout(computerTimer);
     computerTimer = setTimeout(computerShoot, 720);
@@ -638,6 +678,41 @@ const setScreen = screen => {
     screen = 'opponents';
   }
   // Запрещаем переключать табы, если идет активный бой или розыгрыш первого хода.
+  let continueButton = document.getElementById('continue-saved-battle');
+  if (!continueButton) {
+    continueButton = document.createElement('button');
+    continueButton.id = 'continue-saved-battle';
+    continueButton.className = 'wh-btn';
+    continueButton.textContent = 'Продолжить незаконченный бой';
+    continueButton.style.cssText = 'width:100%;margin:8px 0;white-space:normal';
+    root.before(continueButton);
+    continueButton.onclick = async () => {
+      continueButton.disabled = true;
+      try {
+        await sessionReady;
+        if (!state.ranked?.matchId) throw new Error('Нет серверного матча для восстановления');
+        const response = await session.getRankedMatchStatus(state.ranked.matchId);
+        const match = response?.match || {};
+        state.ranked.serverStatus = match.status;
+        state.ranked.economy = match.economy || state.ranked.economy;
+        state.ranked.settlement = match.settlement || state.ranked.settlement;
+        if (['settled','forfeited','disputed','aborted','refunded'].includes(match.status)) {
+          if (['paid','refunded','not_required'].includes(match.economy?.status)) {
+            state.phase = 'finished'; saveMatchDraftNow(); render(); return;
+          }
+          throw new Error('Расчёт матча ещё не завершён');
+        }
+        await session.resumeSavedRoom(state.savedTransport);
+        state.restoredDraft = false;
+        state.network.text = 'Восстанавливаем соединение с соперником…';
+        networkWatchdog?.resume?.();
+      } catch (error) { toast(error.message); }
+      finally { continueButton.disabled = false; render(); }
+    };
+  }
+  continueButton.hidden = !state.restoredDraft;
+  const recoveryButton = $('recovery-btn');
+  if (recoveryButton) recoveryButton.hidden = !(state.network?.ranked === true && state.ranked?.matchId && !(['settled','forfeited','disputed','aborted','refunded'].includes(state.ranked?.serverStatus) && ['paid','refunded','not_required'].includes(state.ranked?.economy?.status)));
   const inBattle = state.phase === 'player' || state.phase === 'computer' || state.phase === 'rps';
   if (inBattle && screen !== 'battle') {
     toast('Бой активен! Нажмите белый флаг, чтобы сдаться.');
@@ -1085,6 +1160,10 @@ autocomplete="off" inputmode="numeric" pattern="[0-9]*">
 };
 // Создание LAN-комнаты
 const createLanRoom = async () => {
+  if (state.ranked?.matchId && !(['settled','forfeited','disputed','aborted','refunded'].includes(state.ranked?.serverStatus) && ['paid','refunded','not_required'].includes(state.ranked?.economy?.status))) {
+    toast('Сначала продолжите или завершите незаконченный бой'); return;
+  }
+  if (session.bridge?.roomId) { await session.close(); state.network.sessionRoomId = ''; }
   toast('Создаём рейтинговую P2P-комнату...');
   try {
     if (!(await sessionReady)) {
@@ -1110,6 +1189,10 @@ const createLanRoom = async () => {
 };
 // Подключение по LAN-коду
 const joinLanByCode = async code => {
+  if (state.ranked?.matchId && !(['settled','forfeited','disputed','aborted','refunded'].includes(state.ranked?.serverStatus) && ['paid','refunded','not_required'].includes(state.ranked?.economy?.status))) {
+    toast('Сначала продолжите или завершите незаконченный бой'); return;
+  }
+  if (session.bridge?.roomId && !state.restoredDraft) { await session.close(); state.network.sessionRoomId = ''; }
   toast('Проверяем код комнаты...');
   try {
     if (!(await sessionReady)) {
@@ -1485,6 +1568,9 @@ const bind = () => {
     render();
   };
   session.onRoom = info => {
+    // Establish live room ownership before asynchronous host snapshots arrive.
+    state.network.sessionRoomId = info?.roomId || '';
+    state.restoredDraft = false;
     if (info?.role === 'guest') {
       markNetworkPeerHint('Хост комнаты');
       state.network.text = 'Комната найдена. Устанавливаем P2P-соединение...';
@@ -1528,6 +1614,7 @@ const bind = () => {
     render();
   };
   session.onDisconnect = () => {
+    if (['settled','forfeited','disputed','aborted','refunded'].includes(state.ranked?.serverStatus) && ['paid','refunded','not_required'].includes(state.ranked?.economy?.status)) return;
     networkCombat?.onDisconnected();
     networkWatchdog?.warn('Соединение с соперником потеряно.', { hard: true });
     addSystemMessage('Соединение с соперником потеряно.');
