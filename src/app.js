@@ -772,11 +772,11 @@ const actions = {
     };
     overlay.querySelector('[data-friends-close]')?.addEventListener('click', close);
     try {
-      const module = await import('/Games/common/friends-embed.js?v=9.6.6');
+      const module = await import('/Games/common/friends-embed.js?v=9.6.5');
       overlay._friendsEmbed = await module.mountCanonicalFriends({
         root: overlay.querySelector('.wh-friends-embed-host'),
         identity: state.snapshot?.friend || state.friendIdentity || {},
-        build: '9.6.6',
+        build: '9.6.5',
         onGameInvite: async ({ friendId, gameId }) => {
           close();
           if (!gameId || gameId === GAME_ID) {
@@ -1278,6 +1278,10 @@ const render = () => {
   const root = $('screen-root');
   const subtitle = $('screen-subtitle');
   if (!root || !subtitle) return;
+  const scrolling=document.scrollingElement;
+  const top=scrolling?.scrollTop || 0;
+  const rootTop=root.scrollTop;
+  requestAnimationFrame(()=>{if(scrolling)scrolling.scrollTop=top;root.scrollTop=rootTop;});
   let continueButton = document.getElementById('continue-saved-battle');
   if (!continueButton) {
     continueButton = document.createElement('button');
