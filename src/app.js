@@ -678,41 +678,6 @@ const setScreen = screen => {
     screen = 'opponents';
   }
   // Запрещаем переключать табы, если идет активный бой или розыгрыш первого хода.
-  let continueButton = document.getElementById('continue-saved-battle');
-  if (!continueButton) {
-    continueButton = document.createElement('button');
-    continueButton.id = 'continue-saved-battle';
-    continueButton.className = 'wh-btn';
-    continueButton.textContent = 'Продолжить незаконченный бой';
-    continueButton.style.cssText = 'width:100%;margin:8px 0;white-space:normal';
-    root.before(continueButton);
-    continueButton.onclick = async () => {
-      continueButton.disabled = true;
-      try {
-        await sessionReady;
-        if (!state.ranked?.matchId) throw new Error('Нет серверного матча для восстановления');
-        const response = await session.getRankedMatchStatus(state.ranked.matchId);
-        const match = response?.match || {};
-        state.ranked.serverStatus = match.status;
-        state.ranked.economy = match.economy || state.ranked.economy;
-        state.ranked.settlement = match.settlement || state.ranked.settlement;
-        if (['settled','forfeited','disputed','aborted','refunded'].includes(match.status)) {
-          if (['paid','refunded','not_required'].includes(match.economy?.status)) {
-            state.phase = 'finished'; saveMatchDraftNow(); render(); return;
-          }
-          throw new Error('Расчёт матча ещё не завершён');
-        }
-        await session.resumeSavedRoom(state.savedTransport);
-        state.restoredDraft = false;
-        state.network.text = 'Восстанавливаем соединение с соперником…';
-        networkWatchdog?.resume?.();
-      } catch (error) { toast(error.message); }
-      finally { continueButton.disabled = false; render(); }
-    };
-  }
-  continueButton.hidden = !state.restoredDraft;
-  const recoveryButton = $('recovery-btn');
-  if (recoveryButton) recoveryButton.hidden = !(state.network?.ranked === true && state.ranked?.matchId && !(['settled','forfeited','disputed','aborted','refunded'].includes(state.ranked?.serverStatus) && ['paid','refunded','not_required'].includes(state.ranked?.economy?.status)));
   const inBattle = state.phase === 'player' || state.phase === 'computer' || state.phase === 'rps';
   if (inBattle && screen !== 'battle') {
     toast('Бой активен! Нажмите белый флаг, чтобы сдаться.');
@@ -916,11 +881,11 @@ const actions = {
     }
     startLocalPreparedBattle({ message: 'Расстановка подтверждена. Разыгрываем первый ход.' });
   },
-  async inviteFriend(friendId, friendName) {
+  async inviteFriend(friendId, friendName, initialized = false) {
     try {
       toast(`Приглашаем ${friendName}...`);
       try {
-        await sessionReady;
+        if (!initialized) await sessionReady;
       } catch {}
       const invite = await session.createInvite({
         createJoinToken: false
@@ -1278,6 +1243,41 @@ const render = () => {
   const root = $('screen-root');
   const subtitle = $('screen-subtitle');
   if (!root || !subtitle) return;
+  let continueButton = document.getElementById('continue-saved-battle');
+  if (!continueButton) {
+    continueButton = document.createElement('button');
+    continueButton.id = 'continue-saved-battle';
+    continueButton.className = 'wh-btn';
+    continueButton.textContent = 'Продолжить незаконченный бой';
+    continueButton.style.cssText = 'width:100%;margin:8px 0;white-space:normal';
+    root.before(continueButton);
+    continueButton.onclick = async () => {
+      continueButton.disabled = true;
+      try {
+        await sessionReady;
+        if (!state.ranked?.matchId) throw new Error('Нет серверного матча для восстановления');
+        const response = await session.getRankedMatchStatus(state.ranked.matchId);
+        const match = response?.match || {};
+        state.ranked.serverStatus = match.status;
+        state.ranked.economy = match.economy || state.ranked.economy;
+        state.ranked.settlement = match.settlement || state.ranked.settlement;
+        if (['settled','forfeited','disputed','aborted','refunded'].includes(match.status)) {
+          if (['paid','refunded','not_required'].includes(match.economy?.status)) {
+            state.phase = 'finished'; saveMatchDraftNow(); render(); return;
+          }
+          throw new Error('Расчёт матча ещё не завершён');
+        }
+        await session.resumeSavedRoom(state.savedTransport);
+        state.restoredDraft = false;
+        state.network.text = 'Восстанавливаем соединение с соперником…';
+        networkWatchdog?.resume?.();
+      } catch (error) { toast(error.message); }
+      finally { continueButton.disabled = false; render(); }
+    };
+  }
+  continueButton.hidden = !state.restoredDraft;
+  const recoveryButton = $('recovery-btn');
+  if (recoveryButton) recoveryButton.hidden = !(state.network?.ranked === true && state.ranked?.matchId && !(['settled','forfeited','disputed','aborted','refunded'].includes(state.ranked?.serverStatus) && ['paid','refunded','not_required'].includes(state.ranked?.economy?.status)));
   const inBattle = state.phase === 'player' || state.phase === 'computer' || state.phase === 'rps';
   // Кнопка сворачивания всегда доступна внутри Game Center:
   // play = трек загружен на паузе, pause = играет, stop = трека нет.
@@ -1677,7 +1677,7 @@ sessionReady = waitForHostBridge()
           throw new Error('friend_identity_not_ready');
         }
         const profile = await session.getProfile(inviteFriendId).catch(() => null);
-        await actions.inviteFriend(inviteFriendId, profile?.displayName || 'Друг');
+        await actions.inviteFriend(inviteFriendId, profile?.displayName || 'Друг', true);
       } catch (error) {
         console.error('[Auto-Invite Error]', error);
         toast(`Ошибка приглашения: ${error?.message || 'unknown_error'}`);
