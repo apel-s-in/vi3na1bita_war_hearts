@@ -246,8 +246,7 @@ export const submitRankedMatch = async ({ state, session } = {}) => {
   try {
     const response = await session.submitRankedMatch({ matchId: ranked.matchId, submission: await buildRankedSubmission(state) });
     const match = response?.match || {};
-    ranked.serverStatus = String(match.status || '');
-    ranked.settlement = match.settlement || null;
+    applyRankedMatch(state, match);
     ranked.submitStatus = match.status === 'settled' ? 'settled' : match.status === 'disputed' ? 'disputed' : 'submitted';
     if (ranked.submitStatus === 'submitted') {
       await waitForRankedSettlement({ state, session });

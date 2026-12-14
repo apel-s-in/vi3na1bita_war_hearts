@@ -91,7 +91,7 @@ const renderFairPlay = state => {
   const enemyLayoutBad = fp.enemyLayoutOk === false;
   const transcriptBad = fp.enemyTranscriptOk === false || shots.enemyTranscriptOk === false;
   const turnBad = turn.ok === false;
-  const enemyOk = fp.enemyLayoutOk === true && fp.enemyCommitOk !== false && !transcriptBad && !turnBad;
+  const enemyOk = fp.enemyLayoutOk === true && fp.enemyCommitOk === true && !transcriptBad;
   const transcriptOk = fp.enemyTranscriptOk === true || shots.enemyTranscriptOk === true;
 
   const ranked = state.ranked || {};
@@ -143,6 +143,7 @@ const renderFairPlay = state => {
           <b>${economy.status || 'locking'}</b>
         </div>
       ` : ''}
+      ${(turn.synchronizationWarnings || []).length ? `<p>Отклонено событий синхронизации: ${turn.synchronizationWarnings.length}. Последнее: ${String(turn.synchronizationWarnings.at(-1)?.reason || '').replace(/[^a-z_]/g, '')}</p>` : ''}
       <p>${turnBad
         ? `Turn guard: ${turn.note || 'есть нарушение очередности.'}`
         : ranked.error ||

@@ -15,9 +15,16 @@ export const ensureNetworkTurnState = state => {
 };
 export const recordTurnViolation = (state, reason, details = {}) => {
   const turn = ensureNetworkTurnState(state);
-  turn.ok = false;
-  turn.note = reason;
-  turn.violations = trimList([...turn.violations, makeViolation(reason, details)]);
+  // Match routing and readiness validation are not shot-order violations.
+  // Retain them separately; never accept the rejected message.
+  const synchronization = ['network_match_id_mismatch', 'peer_ready_value_invalid', 'board_commit_invalid', 'casual_network_mode_forbidden'].includes(reason);
+  if (synchronization) {
+    turn.synchronizationWarnings = trimList([...(turn.synchronizationWarnings || []), makeViolation(reason, details)]);
+  } else {
+    turn.ok = false;
+    turn.note = reason;
+    turn.violations = trimList([...turn.violations, makeViolation(reason, details)]);
+  }
   return { ok: false, reason, details };
 };
 export const canSendNetworkShot = ({ state, x, y }) => {
