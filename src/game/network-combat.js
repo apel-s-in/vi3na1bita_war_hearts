@@ -118,10 +118,14 @@ export const createNetworkCombat = ({
   };
   const markReady = async () => {
     ensureNetworkOpponent();
+    if (state.network.readyPending) return false;
     if (state.network.myReady) {
       setNetworkStatus('Готовность уже отправлена. Ожидаем соперника...', 'waiting');
       return false;
     }
+    state.network.readyPending = true;
+    render();
+    try {
     if (state.network.ranked === true) {
       try {
         await prepareRankedMatch({ state, session });
@@ -163,6 +167,10 @@ export const createNetworkCombat = ({
     maybeStartRps();
     scheduleSaveMatchDraft();
     return true;
+    } finally {
+      state.network.readyPending = false;
+      render();
+    }
   };
   const maybeStartRps = () => {
     if (state.network.rpsStarted || state.networkRps.active || state.phase === 'rps') return;

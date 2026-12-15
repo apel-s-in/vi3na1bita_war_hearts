@@ -892,7 +892,7 @@ const actions = {
     render();
   },
   networkReady() {
-    networkCombat?.markReady();
+    return networkCombat?.markReady();
   },
   startPreparedBattle() {
     if (!state.fleet.every(s => s.placed)) {
@@ -1300,7 +1300,7 @@ const render = () => {
     document.querySelectorAll('.wh-tab').forEach(button => { button.disabled = true; });
     return;
   }
-  postToHost('GC_GAME_VISIBLE');
+  if (isLaunchCancelled()) postToHost('GC_GAME_VISIBLE');
   document.querySelectorAll('.wh-tab').forEach(button => { button.disabled = false; });
   const scrolling=document.scrollingElement;
   const top=scrolling?.scrollTop || 0;
@@ -1348,8 +1348,7 @@ const render = () => {
     };
   }
   continueButton.hidden = !state.restoredDraft;
-  const recoveryButton = $('recovery-btn');
-  if (recoveryButton) recoveryButton.hidden = !(state.network?.active || state.savedTransport?.roomId || (state.network?.ranked === true && state.ranked?.matchId && !(['settled','forfeited','disputed','aborted','refunded'].includes(state.ranked?.serverStatus) && ['paid','refunded','not_required'].includes(state.ranked?.economy?.status))));
+  $('recovery-btn')?.remove();
   const inBattle = state.phase === 'player' || state.phase === 'computer' || state.phase === 'rps';
   // Кнопка сворачивания всегда доступна внутри Game Center:
   // play = трек загружен на паузе, pause = играет, stop = трека нет.
@@ -1399,11 +1398,16 @@ const render = () => {
   if (state.screen === 'field') {
     subtitle.textContent = 'Подготовка поля';
     renderField(root, state, actions);
+    requestAnimationFrame(() => {
+      if (state.screen === 'field' && state.phase === 'setup' &&
+          (state.opponent?.type !== 'network' || state.network.connected)) postToHost('GC_GAME_VISIBLE');
+    });
     return;
   }
   if (state.screen === 'battle') {
     subtitle.textContent = 'Боевая сессия';
     renderBattle(root, state, actions);
+    requestAnimationFrame(() => postToHost('GC_GAME_VISIBLE'));
     return;
   }
 };
@@ -1518,20 +1522,6 @@ const recoverGame = async button => {
   }
 };
 const bind = () => {
-  const recoveryButton = document.createElement('button');
-  recoveryButton.type = 'button';
-  recoveryButton.className = 'wh-btn secondary';
-  recoveryButton.id = 'recovery-btn';
-  recoveryButton.textContent = '↻';
-  recoveryButton.title = 'Завершить / сбросить игру';
-  recoveryButton.setAttribute('aria-label', 'Завершить / сбросить игру');
-  recoveryButton.className = 'wh-icon-btn';
-  recoveryButton.style.cssText = 'flex:0 0 34px;width:34px;height:34px;font-size:22px;padding:0';
-  recoveryButton.addEventListener('click', () => recoverGame(recoveryButton));
-  const anchor = $('collapse-btn') || $('back-btn');
-  if (anchor?.parentNode) anchor.parentNode.insertBefore(recoveryButton, anchor);
-  else document.body.appendChild(recoveryButton);
-
   $('collapse-btn')?.addEventListener('click', () => {
     postToHost('GC_COLLAPSE_GAME');
   });
@@ -1551,13 +1541,16 @@ const bind = () => {
         <h3 class="wh-modal-title">Выход из игры</h3>
         <p class="wh-modal-text">${msg}</p>
         <div class="wh-modal-actions">
-          <button class="wh-btn secondary" type="button" id="wh-modal-cancel">Отмена</button>
-          <button class="wh-btn" type="button" id="wh-modal-confirm">Выйти</button>
+          <button class="wh-btn secondary" type="button" id="wh-modal-cancel">Вернуться в игру</button>
+          <button class="wh-btn secondary" type="button" id="wh-modal-collapse">Свернуть</button>
+          <button class="wh-btn" type="button" id="wh-modal-confirm">Закрыть игру</button>
         </div>
       </div>
     `;
     document.body.appendChild(overlay);
     overlay.querySelector('#wh-modal-cancel').onclick = () => overlay.remove();
+    const collapseChoice = overlay.querySelector('#wh-modal-collapse');
+    if(collapseChoice){collapseChoice.hidden=window.parent===window;collapseChoice.onclick=()=>{overlay.remove();postToHost('GC_COLLAPSE_GAME');};}
     overlay.querySelector('#wh-modal-confirm').onclick = async () => {
       overlay.remove();
       if (state.network?.ranked === true && ['rps', 'player', 'computer'].includes(state.phase)) {

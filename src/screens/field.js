@@ -304,9 +304,10 @@ ${rankBadge}
 </div>
 </div>
 <button class="wh-btn" type="button" id="wh-ready-btn"
-${(!allPlaced || state.network?.myReady) ? 'disabled' : ''}
-style="${state.network?.myReady ? 'background:rgba(76,175,80,.3);color:#81c784' : (allPlaced ? 'background:linear-gradient(135deg,#4caf50,#2e7d32)' : '')}">
-${state.network?.myReady ? '✅ Готовность отправлена' : (allPlaced ? '⚔️ ГОТОВ К БОЮ' : '🚢 Расставьте все корабли')}
+${(!allPlaced || state.network?.myReady || state.network?.readyPending) ? 'disabled' : ''}
+aria-busy="${!!state.network?.readyPending}"
+style="${state.network?.readyPending ? 'opacity:.55;box-shadow:none' : state.network?.myReady ? 'background:rgba(76,175,80,.3);color:#81c784' : (allPlaced ? 'background:linear-gradient(135deg,#4caf50,#2e7d32)' : '')}">
+${state.network?.readyPending ? 'Подтверждаем готовность…' : state.network?.myReady ? '✅ Готовность отправлена' : (allPlaced ? '⚔️ ГОТОВ К БОЮ' : '🚢 Расставьте все корабли')}
 </button>
 ${(state.network?.myReady && peerReady) ? '<div style="text-align:center;margin-top:10px;font-size:12px;color:#81c784;font-weight:900">✨ Оба готовы! Переход к розыгрышу...</div>' : ''}
 `;
