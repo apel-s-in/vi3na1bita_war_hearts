@@ -306,11 +306,16 @@ const addSystemMessage = text => {
   state.chat.push({ from: 'Система', text, at: Date.now() });
   scheduleSaveMatchDraft();
 };
+let chatFxTimer = 0;
 const showChatToast = msg => {
-  const text=String(msg?.text||'').trim();if(!text||String(msg?.from||'').toLowerCase()==='система')return;
-  let host=document.querySelector('.wh-chat-toast-stack');if(!host){host=document.createElement('div');host.className='wh-chat-toast-stack';host.setAttribute('aria-live','polite');document.body.append(host);}
-  const item=document.createElement('div');item.className='wh-chat-toast';const author=document.createElement('b');author.textContent=String(msg?.from||'Соперник');const body=document.createElement('span');body.textContent=text;item.append(author,body);host.append(item);
-  setTimeout(()=>item.remove(),2800);setTimeout(()=>{if(!host.childElementCount)host.remove();},3000);
+  const text = String(msg?.text || '').trim().slice(0, 300);
+  if (!text) return;
+  const fx = {text, expiresAt: Date.now() + 3000};
+  state.peerChatFx = fx;
+  clearTimeout(chatFxTimer);
+  chatFxTimer = setTimeout(() => {
+    if (state.peerChatFx === fx) { state.peerChatFx = null; render(); }
+  }, 3000);
 };
 const showBattleFx = (lane, kind) => {
   const labels = { miss: 'ПРОМАХ', hit: 'РАНИЛ', sunk: 'УБИЛ' };
@@ -1284,6 +1289,18 @@ const render = () => {
   const root = $('screen-root');
   const subtitle = $('screen-subtitle');
   if (!root || !subtitle) return;
+  if (!state.network.connected && !isLaunchCancelled() &&
+      (new URLSearchParams(location.search).has('privateInvite') || state.privateLaunchPending)) {
+    subtitle.textContent = 'Подключение к сопернику';
+    root.replaceChildren();
+    const pending = document.createElement('section');
+    pending.className = 'wh-card'; pending.setAttribute('role', 'status');
+    pending.textContent = 'Подключаемся к приглашению…';
+    root.append(pending);
+    document.querySelectorAll('.wh-tab').forEach(button => { button.disabled = true; });
+    return;
+  }
+  document.querySelectorAll('.wh-tab').forEach(button => { button.disabled = false; });
   const scrolling=document.scrollingElement;
   const top=scrolling?.scrollTop || 0;
   const rootTop=root.scrollTop;
@@ -1389,7 +1406,7 @@ const render = () => {
     return;
   }
 };
-const showRecoveryDialog = (message, confirmAction = false) => new Promise(resolve => {
+const showRecoveryDialog = (message, confirmAction = false, confirmText = 'Запросить завершение') => new Promise(resolve => {
   const overlay = document.createElement('div');
   overlay.setAttribute('role', 'dialog');
   overlay.setAttribute('aria-modal', 'true');
@@ -1405,7 +1422,7 @@ const showRecoveryDialog = (message, confirmAction = false) => new Promise(resol
   cancel.onclick = () => finish(false);
   box.append(title, text, cancel);
   if (confirmAction) {
-    const accept = document.createElement('button'); accept.type = 'button'; accept.className = 'wh-btn'; accept.textContent = 'Запросить завершение'; accept.onclick = () => finish(true); box.appendChild(accept);
+    const accept = document.createElement('button'); accept.type = 'button'; accept.className = 'wh-btn'; accept.textContent = confirmText; accept.onclick = () => finish(true); box.appendChild(accept);
   }
   overlay.appendChild(box); document.body.appendChild(overlay); document.addEventListener('keydown', onKey);
 });
@@ -1751,12 +1768,14 @@ sessionReady = waitForHostBridge()
     }
     const privateInviteId = params.get('privateInvite');
     if (privateInviteId && !isLaunchCancelled()) {
+      state.privateLaunchPending = true;
+      render();
       stripLaunchParams();
       try {
         try { await session.connectPrivateInvite(privateInviteId); }
         catch(error) {
           if(error.message!=='account_game_owned_elsewhere') throw error;
-          if(!await showRecoveryDialog('Эта игра уже открыта в другой вкладке или на другом устройстве. Восстановить здесь? Старое окно потеряет управление игрой.',true)) throw error;
+          if(!await showRecoveryDialog('Эта игра уже открыта в другой вкладке или на другом устройстве. Восстановить здесь? Старое окно потеряет управление игрой.',true,'Восстановить здесь')) throw error;
           await session.connectPrivateInvite(privateInviteId,{resume:true});
         }
         state.network.active = true; state.network.ranked = true; state.network.status = 'connecting';
@@ -1767,6 +1786,7 @@ sessionReady = waitForHostBridge()
         await session.bridge._req('game_draft',{write:true,roomId:session.bridge.roomId,draft:{kind:'invitation',gameId:GAME_ID,invite:state.invite,transport:session.getTransportSnapshot(),savedAt:Date.now()}});
         render();
       } catch (error) { toast(`Не удалось подключиться к приглашению: ${error.message}`); }
+      finally { state.privateLaunchPending = false; render(); }
     }
     const inviteFriendId = params.get('inviteFriend');
     if (!privateInviteId && inviteFriendId && !isLaunchCancelled()) {

@@ -46,6 +46,13 @@ export const renderBattle = (root, state, actions) => {
   enemy.querySelector('[data-act="auto"]')?.addEventListener('click', actions.toggleAutoBattle);
 
   enemy.append(renderFx(state, 'enemy'));
+  if (state.peerChatFx?.expiresAt > Date.now()) {
+    const message = document.createElement('div');
+    message.className = 'wh-peer-chat-fx';
+    message.setAttribute('role', 'status');
+    message.textContent = state.peerChatFx.text;
+    enemy.append(message);
+  }
   enemy.append(renderBoard(state.enemyBoard, {
     mode: 'enemy',
     target: state.selectedTarget,
@@ -143,7 +150,7 @@ const renderFairPlay = state => {
           <b>${economy.status || 'locking'}</b>
         </div>
       ` : ''}
-      ${(turn.synchronizationWarnings || []).length ? `<p>Отклонено событий синхронизации: ${turn.synchronizationWarnings.length}. Последнее: ${String(turn.synchronizationWarnings.at(-1)?.reason || '').replace(/[^a-z_]/g, '')}</p>` : ''}
+      ${(turn.synchronizationWarnings || []).length ? `<p>Отклонено сетевых событий (не число пропущенных ходов): ${turn.synchronizationWarnings.length}. Последнее: ${String(turn.synchronizationWarnings.at(-1)?.reason || '').replace(/[^a-z_]/g, '')}</p>` : ''}
       <p>${turnBad
         ? `Turn guard: ${turn.note || 'есть нарушение очередности.'}`
         : ranked.error ||
