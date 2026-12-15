@@ -19,7 +19,7 @@ export class WarHeartsSession {
     this.onStatus({ label: 'bridge...', online: false });
     try {
       const url = new URL('/Games/common/network-bridge.js', window.location.href);
-      url.searchParams.set('rev', '20261215-private-invites');
+      url.searchParams.set('rev', '20261215-repair-1');
       const mod = await import(url.href);
       const NetworkBridge = mod.NetworkBridge;
       this.bridge = new NetworkBridge({ gameId: this.gameId, playerId: this.player.id, displayName: this.player.name });
@@ -132,13 +132,15 @@ export class WarHeartsSession {
     await this.bridge.connectAsGuest({ roomId: res.roomId, roomSecret: res.roomSecret });
     return res;
   }
-  async connectPrivateInvite(inviteId) {
+  async connectPrivateInvite(inviteId, {resume=false}={}) {
     if (!this.bridge) throw new Error('network_bridge_unavailable');
     const instanceId = this.bridge.instanceId;
-    const room = await this.bridge._req('game_invite_connect_v2', { inviteId, instanceId });
+    const room = await this.bridge._req('game_invite_connect_v2', { inviteId, instanceId, resume });
     if (!room?.roomId || !room?.roomSecret) throw new Error('private_invite_connect_failed');
     if (room.role === 'host') { Object.assign(this.bridge,{roomId:room.roomId,roomSecret:room.roomSecret,peerId:room.hostPeerId,remotePeerId:room.guestPeerId}); await this.bridge.connectAsHost({createJoinToken:false,ranked:true}); }
     else await this.bridge.connectAsGuest({ roomId: room.roomId, roomSecret: room.roomSecret, ranked: true });
+    this.room={...this.getTransportSnapshot(),privateInviteId:inviteId,ranked:true};
+    this.onRoom(this.room);
     return room;
   }
   async createInvite({
@@ -300,6 +302,7 @@ export class WarHeartsSession {
       remotePeerId:saved.remotePeerId,role:saved.role,forceLocalOnly:!!saved.localOnly,
       ranked:true,closed:false,recovering:false});
     this.room = { ...saved, ranked:true };
+    await b._loadRtcConfig();
     b._initPeer();
     if (saved.role === 'guest') {
       b._bindDataChannel(b.peer.createDataChannel('game',{ordered:true}));

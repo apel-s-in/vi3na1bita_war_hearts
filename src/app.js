@@ -128,7 +128,7 @@ const markLaunchCancelled = () => {
 };
 const stripLaunchParams = () => {
   const u = new URL(window.location.href);
-  ['inviteFriend', 'join', 'room', 'key', 'secret'].forEach(key => u.searchParams.delete(key));
+  ['inviteFriend', 'privateInvite', 'inviteRole', 'join', 'room', 'key', 'secret'].forEach(key => u.searchParams.delete(key));
   window.history.replaceState(null, '', u.toString());
 };
 const waitForFriendIdentity = async (timeoutMs = 3500) => {
@@ -1325,7 +1325,7 @@ const render = () => {
   }
   continueButton.hidden = !state.restoredDraft;
   const recoveryButton = $('recovery-btn');
-  if (recoveryButton) recoveryButton.hidden = !(state.network?.ranked === true && state.ranked?.matchId && !(['settled','forfeited','disputed','aborted','refunded'].includes(state.ranked?.serverStatus) && ['paid','refunded','not_required'].includes(state.ranked?.economy?.status)));
+  if (recoveryButton) recoveryButton.hidden = !(state.network?.active || state.savedTransport?.roomId || (state.network?.ranked === true && state.ranked?.matchId && !(['settled','forfeited','disputed','aborted','refunded'].includes(state.ranked?.serverStatus) && ['paid','refunded','not_required'].includes(state.ranked?.economy?.status))));
   const inBattle = state.phase === 'player' || state.phase === 'computer' || state.phase === 'rps';
   // Кнопка сворачивания всегда доступна внутри Game Center:
   // play = трек загружен на паузе, pause = играет, stop = трека нет.
@@ -1406,6 +1406,14 @@ const showRecoveryDialog = (message, confirmAction = false) => new Promise(resol
 let recoveryBusy = false;
 const recoverGame = async button => {
   if (recoveryBusy) return;
+  if (!state.ranked?.matchId) {
+    if (!await showRecoveryDialog('Закрыть незавершённую комнату ожидания? Музыка, чат и сохранения приложения не затрагиваются. Если сервер уже создал рейтинговый матч, сброс будет запрещён.',true)) return;
+    recoveryBusy=true;button.disabled=true;
+    try{await session.bridge._req('game_reset_waiting',{confirm:true});postToHost('GC_CLEAR_JOIN_INTENT',{});const u=new URL(location.href);['join','privateInvite','inviteRole','inviteFriend','room','key','secret'].forEach(k=>u.searchParams.delete(k));location.replace(u.href);}
+    catch(error){toast('Комната не сброшена: '+error.message);}
+    finally{recoveryBusy=false;button.disabled=false;}
+    return;
+  }
   recoveryBusy = true;
   if (!await showRecoveryDialog('Завершить текущий рейтинговый матч? Сервер может засчитать выход/поражение по правилам игры. Музыка и данные приложения не очищаются.', true)) { recoveryBusy = false; return; }
   recoveryBusy = true;
@@ -1470,7 +1478,7 @@ const recoverGame = async button => {
     });
     postToHost('GC_CLEAR_JOIN_INTENT', {});
     const url = new URL(window.location.href);
-    ['join', 'inviteFriend', 'room', 'roomId', 'roomSecret', 'code'].forEach(key => url.searchParams.delete(key));
+    ['join', 'privateInvite', 'inviteRole', 'inviteFriend', 'room', 'roomId', 'roomSecret', 'code'].forEach(key => url.searchParams.delete(key));
     window.location.replace(url.href);
   } catch (error) {
     // Keep the draft and identity so settlement can be retried, never claim refund locally.
@@ -1718,7 +1726,7 @@ sessionReady = waitForHostBridge()
       const stored = await session.bridge._req('game_draft',{});
       if (stored?.draft?.kind === 'invitation' && !new URLSearchParams(window.location.search).has('inviteFriend') && !new URLSearchParams(window.location.search).has('join') && !new URLSearchParams(window.location.search).has('privateInvite')) {
         state.invite=stored.draft.invite; state.savedTransport=stored.draft.transport;
-        state.restoredDraft=true; state.screen='invite'; render();
+        state.restoredDraft=true; state.network.active=true;state.network.ranked=true;state.screen='invite'; render();
       }
       if (stored?.draft && !new URLSearchParams(window.location.search).has('inviteFriend') && !new URLSearchParams(window.location.search).has('join') && !new URLSearchParams(window.location.search).has('privateInvite')) {
         state.snapshot = {...state.snapshot,gameData:{...(state.snapshot?.gameData || {}),war_hearts_matchDraft:stored.draft}};
@@ -1738,8 +1746,19 @@ sessionReady = waitForHostBridge()
     if (privateInviteId && !isLaunchCancelled()) {
       stripLaunchParams();
       try {
-        await session.connectPrivateInvite(privateInviteId);
-        state.network.active = true; state.network.status = 'connecting'; state.network.text = 'Подключаемся к игре по приглашению…'; state.network.lastEventAt = Date.now(); render();
+        try { await session.connectPrivateInvite(privateInviteId); }
+        catch(error) {
+          if(error.message!=='account_game_owned_elsewhere') throw error;
+          if(!await showRecoveryDialog('Эта игра уже открыта в другой вкладке или на другом устройстве. Восстановить здесь? Старое окно потеряет управление игрой.',true)) throw error;
+          await session.connectPrivateInvite(privateInviteId,{resume:true});
+        }
+        state.network.active = true; state.network.ranked = true; state.network.status = 'connecting';
+        state.network.text = session.bridge.role==='host'?'Вы создали комнату. Ожидаем подключения друга…':'Комната найдена. Соединяемся с отправителем…';
+        state.network.lastEventAt = Date.now();
+        state.invite={id:privateInviteId,roomId:session.bridge.roomId,expiresAt:Date.now()+120000};
+        state.screen='invite';
+        await session.bridge._req('game_draft',{write:true,roomId:session.bridge.roomId,draft:{kind:'invitation',gameId:GAME_ID,invite:state.invite,transport:session.getTransportSnapshot(),savedAt:Date.now()}});
+        render();
       } catch (error) { toast(`Не удалось подключиться к приглашению: ${error.message}`); }
     }
     const inviteFriendId = params.get('inviteFriend');
