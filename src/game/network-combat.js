@@ -619,13 +619,12 @@ export const createNetworkCombat = ({
       }
       overlay.remove();
       session.sendGame(MessageType.REMATCH_ACCEPT, { matchId: state.rematchOffer.matchId, ranked: true, at: Date.now() });
-      session.sendGame(MessageType.MATCH_MODE, { matchId: state.rematchOffer.matchId, ranked: true, matchMode: 'ranked', at: Date.now() });
       state.rematchOffer.active = false;
       state.network.rematchPending = false;
       state.network.ranked = true;
       state.network.matchMode = 'ranked';
-      addSystemMessage('Рейтинговый реванш принят. Переходим к новой расстановке.');
-      startNetworkPreparation({ initiator: false });
+      addSystemMessage('Вы согласились на реванш. Ожидаем подтверждение соперника и создание новой комнаты.');
+      setNetworkStatus('Согласие отправлено. Новая комната появится после подтверждения обоих игроков.', 'waiting');
     });
   };
   const receiveRematchAccept = msg => {
@@ -637,9 +636,8 @@ export const createNetworkCombat = ({
     state.network.rematchPending = false;
     state.network.ranked = true;
     state.network.matchMode = 'ranked';
-    addSystemMessage('Соперник принял рейтинговый реванш. Переходим к новой расстановке.');
-    setNetworkStatus('Рейтинговый реванш принят. Расставьте корабли.', 'setup');
-    startNetworkPreparation({ initiator: true });
+    addSystemMessage('Соперник согласился на реванш. Ожидаем серверное подтверждение новой комнаты.');
+    setNetworkStatus('Оба игрока согласны. Ожидаем создания новой комнаты и проверки ставки.', 'waiting');
   };
   const receiveRematchReject = () => {
     state.network.rematchPending = false;

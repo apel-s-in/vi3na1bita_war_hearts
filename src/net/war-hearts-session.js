@@ -135,7 +135,9 @@ export class WarHeartsSession {
   async connectPrivateInvite(inviteId, {resume=false}={}) {
     if (!this.bridge) throw new Error('network_bridge_unavailable');
     const instanceId = this.bridge.instanceId;
+    const rtcConfig = this.bridge._loadRtcConfig?.().catch(() => null);
     const room = await this.bridge._req('game_invite_connect_v2', { inviteId, instanceId, resume });
+    await rtcConfig;
     if (!room?.roomId || !room?.roomSecret) throw new Error('private_invite_connect_failed');
     if (room.role === 'host') { Object.assign(this.bridge,{roomId:room.roomId,roomSecret:room.roomSecret,peerId:room.hostPeerId,remotePeerId:room.guestPeerId}); await this.bridge.connectAsHost({createJoinToken:false,ranked:true}); }
     else await this.bridge.connectAsGuest({ roomId: room.roomId, roomSecret: room.roomSecret, ranked: true });

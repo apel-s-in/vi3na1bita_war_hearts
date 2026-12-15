@@ -306,6 +306,12 @@ const addSystemMessage = text => {
   state.chat.push({ from: 'Система', text, at: Date.now() });
   scheduleSaveMatchDraft();
 };
+const showChatToast = msg => {
+  const text=String(msg?.text||'').trim();if(!text||String(msg?.from||'').toLowerCase()==='система')return;
+  let host=document.querySelector('.wh-chat-toast-stack');if(!host){host=document.createElement('div');host.className='wh-chat-toast-stack';host.setAttribute('aria-live','polite');document.body.append(host);}
+  const item=document.createElement('div');item.className='wh-chat-toast';const author=document.createElement('b');author.textContent=String(msg?.from||'Соперник');const body=document.createElement('span');body.textContent=text;item.append(author,body);host.append(item);
+  setTimeout(()=>item.remove(),2800);setTimeout(()=>{if(!host.childElementCount)host.remove();},3000);
+};
 const showBattleFx = (lane, kind) => {
   const labels = { miss: 'ПРОМАХ', hit: 'РАНИЛ', sunk: 'УБИЛ' };
   state.battleFx = { lane, kind, text: labels[kind] || String(kind || '').toUpperCase(), id: Date.now() };
@@ -1675,7 +1681,7 @@ const bind = () => {
     render();
   };
   session.onDisconnect = () => {
-    if (['settled','forfeited','disputed','aborted','refunded'].includes(state.ranked?.serverStatus) && ['paid','refunded','not_required'].includes(state.ranked?.economy?.status)) return;
+    if (state.phase === 'finished' || (['settled','forfeited','disputed','aborted','refunded'].includes(state.ranked?.serverStatus) && ['paid','refunded','not_required'].includes(state.ranked?.economy?.status))) return;
     networkCombat?.onDisconnected();
     networkWatchdog?.warn('Соединение с соперником потеряно.', { hard: true });
     addSystemMessage('Соединение с соперником потеряно.');
@@ -1684,6 +1690,7 @@ const bind = () => {
   session.onChat = msg => {
     networkWatchdog?.touchPeer();
     state.chat.push(msg);
+    showChatToast(msg);
     render();
     scheduleSaveMatchDraft();
   };
