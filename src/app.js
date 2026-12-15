@@ -1300,6 +1300,7 @@ const render = () => {
     document.querySelectorAll('.wh-tab').forEach(button => { button.disabled = true; });
     return;
   }
+  postToHost('GC_GAME_VISIBLE');
   document.querySelectorAll('.wh-tab').forEach(button => { button.disabled = false; });
   const scrolling=document.scrollingElement;
   const top=scrolling?.scrollTop || 0;
@@ -1407,6 +1408,7 @@ const render = () => {
   }
 };
 const showRecoveryDialog = (message, confirmAction = false, confirmText = 'Запросить завершение') => new Promise(resolve => {
+  postToHost('GC_GAME_VISIBLE');
   const overlay = document.createElement('div');
   overlay.setAttribute('role', 'dialog');
   overlay.setAttribute('aria-modal', 'true');
@@ -1808,6 +1810,7 @@ sessionReady = waitForHostBridge()
     return true;
   })
   .catch(error => {
+    postToHost('GC_GAME_VISIBLE');
     session.lastError = String(error?.message || 'network_bridge_init_failed');
     state.network.connected = false;
     state.network.status = 'error';
@@ -1817,3 +1820,4 @@ sessionReady = waitForHostBridge()
     render();
     return false;
   });
+
