@@ -112,7 +112,7 @@ vi3na1bita_war_hearts/
 ├── index.html
 └── styles.css
 
-Сгенерировано: 2026-12-15 14:25:48 UTC
+Сгенерировано: 2026-12-15 15:04:07 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -1570,11 +1570,11 @@ const actions = {
     };
     overlay.querySelector('[data-friends-close]')?.addEventListener('click', close);
     try {
-      const module = await import('/Games/common/friends-embed.js?v=9.6.12');
+      const module = await import('/Games/common/friends-embed.js?v=9.6.13');
       overlay._friendsEmbed = await module.mountCanonicalFriends({
         root: overlay.querySelector('.wh-friends-embed-host'),
         identity: state.snapshot?.friend || state.friendIdentity || {},
-        build: '9.6.12',
+        build: '9.6.13',
         onGameInvite: async ({ friendId, gameId }) => {
           close();
           if (!gameId || gameId === GAME_ID) {
