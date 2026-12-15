@@ -19,7 +19,7 @@ export class WarHeartsSession {
     this.onStatus({ label: 'bridge...', online: false });
     try {
       const url = new URL('/Games/common/network-bridge.js', window.location.href);
-      url.searchParams.set('rev', '20261214-stability-14');
+      url.searchParams.set('rev', '20261215-private-invites');
       const mod = await import(url.href);
       const NetworkBridge = mod.NetworkBridge;
       this.bridge = new NetworkBridge({ gameId: this.gameId, playerId: this.player.id, displayName: this.player.name });
@@ -131,6 +131,15 @@ export class WarHeartsSession {
     if (!res?.roomId || !res?.roomSecret) throw new Error('nearby_game_not_found');
     await this.bridge.connectAsGuest({ roomId: res.roomId, roomSecret: res.roomSecret });
     return res;
+  }
+  async connectPrivateInvite(inviteId) {
+    if (!this.bridge) throw new Error('network_bridge_unavailable');
+    const instanceId = this.bridge.instanceId;
+    const room = await this.bridge._req('game_invite_connect_v2', { inviteId, instanceId });
+    if (!room?.roomId || !room?.roomSecret) throw new Error('private_invite_connect_failed');
+    if (room.role === 'host') { Object.assign(this.bridge,{roomId:room.roomId,roomSecret:room.roomSecret,peerId:room.hostPeerId,remotePeerId:room.guestPeerId}); await this.bridge.connectAsHost({createJoinToken:false,ranked:true}); }
+    else await this.bridge.connectAsGuest({ roomId: room.roomId, roomSecret: room.roomSecret, ranked: true });
+    return room;
   }
   async createInvite({
     createJoinToken = true

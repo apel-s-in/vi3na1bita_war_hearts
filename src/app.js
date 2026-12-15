@@ -772,11 +772,11 @@ const actions = {
     };
     overlay.querySelector('[data-friends-close]')?.addEventListener('click', close);
     try {
-      const module = await import('/Games/common/friends-embed.js?v=9.6.9');
+      const module = await import('/Games/common/friends-embed.js?v=9.6.9-private-invites-1');
       overlay._friendsEmbed = await module.mountCanonicalFriends({
         root: overlay.querySelector('.wh-friends-embed-host'),
         identity: state.snapshot?.friend || state.friendIdentity || {},
-        build: '9.6.9',
+        build: '9.6.9-private-invites-1',
         onGameInvite: async ({ friendId, gameId }) => {
           close();
           if (!gameId || gameId === GAME_ID) {
@@ -1716,11 +1716,11 @@ sessionReady = waitForHostBridge()
     // Server owns the only account-wide recoverable draft. Launch links must not restore another match.
     try {
       const stored = await session.bridge._req('game_draft',{});
-      if (stored?.draft?.kind === 'invitation' && !new URLSearchParams(window.location.search).has('inviteFriend') && !new URLSearchParams(window.location.search).has('join')) {
+      if (stored?.draft?.kind === 'invitation' && !new URLSearchParams(window.location.search).has('inviteFriend') && !new URLSearchParams(window.location.search).has('join') && !new URLSearchParams(window.location.search).has('privateInvite')) {
         state.invite=stored.draft.invite; state.savedTransport=stored.draft.transport;
         state.restoredDraft=true; state.screen='invite'; render();
       }
-      if (stored?.draft && !new URLSearchParams(window.location.search).has('inviteFriend') && !new URLSearchParams(window.location.search).has('join')) {
+      if (stored?.draft && !new URLSearchParams(window.location.search).has('inviteFriend') && !new URLSearchParams(window.location.search).has('join') && !new URLSearchParams(window.location.search).has('privateInvite')) {
         state.snapshot = {...state.snapshot,gameData:{...(state.snapshot?.gameData || {}),war_hearts_matchDraft:stored.draft}};
         state.cloudDraftLoaded = true;
         restoreMatchDraft();
@@ -1734,8 +1734,16 @@ sessionReady = waitForHostBridge()
       state.network.lastEventAt = Date.now();
       render();
     }
+    const privateInviteId = params.get('privateInvite');
+    if (privateInviteId && !isLaunchCancelled()) {
+      stripLaunchParams();
+      try {
+        await session.connectPrivateInvite(privateInviteId);
+        state.network.active = true; state.network.status = 'connecting'; state.network.text = 'Подключаемся к игре по приглашению…'; state.network.lastEventAt = Date.now(); render();
+      } catch (error) { toast(`Не удалось подключиться к приглашению: ${error.message}`); }
+    }
     const inviteFriendId = params.get('inviteFriend');
-    if (inviteFriendId && !isLaunchCancelled()) {
+    if (!privateInviteId && inviteFriendId && !isLaunchCancelled()) {
       stripLaunchParams();
       try {
         const identity = await waitForFriendIdentity();
