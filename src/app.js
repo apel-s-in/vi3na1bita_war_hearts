@@ -1585,7 +1585,9 @@ const bind = () => {
     overlay.querySelector('#wh-surrender-confirm').onclick = async () => {
       overlay.remove();
       if (state.network?.ranked === true) {
-        await networkCombat?.abortRanked?.('surrender');
+        const confirmed = await networkCombat?.abortRanked?.('surrender');
+        if (!confirmed) { toast('Сервер не подтвердил сдачу. Результат не изменён; попробуйте ещё раз.'); return; }
+        state.ranked.endReason = 'surrender';
       }
       finishMatch('loss', 'Игрок сдался. Матч завершён.');
     };

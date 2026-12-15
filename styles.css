@@ -163,3 +163,6 @@ input,textarea{-webkit-user-select:auto;user-select:auto}
 /* Rival messages are independent of system battle FX and never carry author labels. */
 .wh-peer-chat-fx{position:absolute;left:7%;right:7%;top:35%;z-index:9;pointer-events:none;color:#74c4ff;text-align:center;overflow-wrap:anywhere;font-size:clamp(18px,5vw,28px);font-weight:950;line-height:1.2;text-shadow:0 0 10px rgba(116,196,255,.6),0 4px 14px #000;animation:whPeerChatIn .2s ease-out both}
 @keyframes whPeerChatIn{from{opacity:0;transform:translateY(8px) scale(.9)}to{opacity:1;transform:translateY(0) scale(1)}}
+
+/* Larger rival text; no panel, border or author label. */
+.wh-peer-chat-fx{font-size:clamp(22px,6vw,34px)}

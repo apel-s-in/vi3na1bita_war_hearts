@@ -184,8 +184,7 @@ export const abortRankedMatch = async ({ state, session, reason = 'disconnect' }
   }
   const response = await session.abortRankedMatch({ matchId: ranked.matchId, reason });
   const match = response?.match || {};
-  ranked.serverStatus = String(match.status || '');
-  ranked.settlement = match.settlement || null;
+  applyRankedMatch(state, match);
   ranked.error = '';
   if (match.terminal) {
     ranked.submitStatus = match.status;
@@ -237,6 +236,10 @@ export const submitRankedMatch = async ({ state, session } = {}) => {
   const ranked = ensureRankedState(state);
   if (state.network?.ranked !== true || state.phase !== 'finished' || !state.fairPlay?.enemyReveal || !ranked.matchId || !ranked.firstPlayerId) {
     return null;
+  }
+  if (isRankedTerminal(ranked.serverStatus)) {
+    if (!isRankedEconomyFinal(ranked.economy?.status)) await waitForRankedSettlement({ state, session });
+    return ranked;
   }
   if (ranked.submitStatus === 'submitting' || ranked.submitStatus === 'settled') {
     return ranked;

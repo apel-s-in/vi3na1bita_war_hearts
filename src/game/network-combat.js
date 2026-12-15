@@ -2,7 +2,7 @@ import { MessageType } from './protocol.js';
 import { verifyShotResultsAgainstReveal } from './shot-verifier.js';
 import { canSendNetworkShot, clearOutgoingShotExpectation, createNetworkTurnState, recordIncomingShot, recordIncomingShotResult, recordOutgoingShot, recordTurnViolation, verifyIncomingShot, verifyIncomingShotResult } from './turn-guard.js';
 import { applyRevealToBoard, createBoardCommit, createSalt, packBoardReveal, validateRevealLayout, verifyBoardCommit } from './fair-play.js';
-import { abortRankedMatch, playRankedRps, prepareRankedMatch, recordRankedShot, resetRankedState, setRankedFirstPlayer, submitRankedMatch } from './ranked-v2.js';
+import { abortRankedMatch, playRankedRps, prepareRankedMatch, recordRankedShot, resetRankedState, setRankedFirstPlayer, submitRankedMatch, waitForRankedSettlement } from './ranked-v2.js';
 const RPS_CHOICES = [
   { id: 'rock', icon: '✊', label: 'Камень' },
   { id: 'scissors', icon: '✌️', label: 'Ножницы' },
@@ -482,7 +482,9 @@ export const createNetworkCombat = ({
     state.network.awaitingReveal = false;
     if (state.network.ranked === true) {
       try {
-        const ranked = await submitRankedMatch({ state, session });
+        const ranked = state.ranked?.endReason === 'surrender'
+          ? await waitForRankedSettlement({ state, session })
+          : await submitRankedMatch({ state, session });
         if (ranked?.serverStatus === 'settled') {
           addSystemMessage(`Ranked V2 подтверждён сервером. Изменение рейтинга: ${ranked.settlement?.winnerDelta || 0}.`);
           setNetworkStatus('Результат подтверждён сервером и записан в рейтинг.', 'ready');
@@ -502,7 +504,7 @@ export const createNetworkCombat = ({
     saveMatchDraftNow();
   };
   const sendMatchFinished = result => {
-    const sent = session.sendMatchFinished({ matchId: state.matchStats.matchId, result, stats: state.matchStats });
+    const sent = session.sendMatchFinished({ matchId: state.matchStats.matchId, result, stats: state.matchStats, reason: state.ranked?.endReason || '' });
     if (!sent) {
       addSystemMessage('MATCH_FINISHED не отправлен: нет связи с соперником.');
       setNetworkStatus('Не удалось отправить финал матча. Проверьте соединение.', 'error');
@@ -513,6 +515,7 @@ export const createNetworkCombat = ({
   const receiveMatchFinished = msg => {
     const payload = msg.payload || {};
     const peerResult = payload.result || 'unknown';
+    if (payload.reason === 'surrender') state.ranked.endReason = 'surrender';
     addSystemMessage(`Соперник сообщил финал матча: ${peerResult}.`);
     if (state.phase !== 'finished') {
       state.result = peerResult === 'loss' ? 'win' : 'loss';
@@ -654,7 +657,8 @@ export const createNetworkCombat = ({
       if (!expectedMatchId || !actualMatchId || actualMatchId !== expectedMatchId) {
         recordTurnViolation(state, 'network_match_id_mismatch', { type: msg.type, expectedMatchId, actualMatchId });
         addSystemMessage(`Отклонено сетевое событие ${msg.type}: другой matchId.`);
-        setNetworkStatus('Получено устаревшее событие другого матча.', 'error');
+        // Reject cross-match input without asserting a transport failure.
+        // connected/status remain owned by transport and watchdog callbacks.
         scheduleSaveMatchDraft();
         return;
       }
