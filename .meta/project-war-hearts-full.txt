@@ -112,7 +112,7 @@ vi3na1bita_war_hearts/
 ├── index.html
 └── styles.css
 
-Сгенерировано: 2026-12-15 16:16:18 UTC
+Сгенерировано: 2026-12-15 18:36:10 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -1104,11 +1104,16 @@ const addSystemMessage = text => {
   state.chat.push({ from: 'Система', text, at: Date.now() });
   scheduleSaveMatchDraft();
 };
+let chatFxTimer = 0;
 const showChatToast = msg => {
-  const text=String(msg?.text||'').trim();if(!text||String(msg?.from||'').toLowerCase()==='система')return;
-  let host=document.querySelector('.wh-chat-toast-stack');if(!host){host=document.createElement('div');host.className='wh-chat-toast-stack';host.setAttribute('aria-live','polite');document.body.append(host);}
-  const item=document.createElement('div');item.className='wh-chat-toast';const author=document.createElement('b');author.textContent=String(msg?.from||'Соперник');const body=document.createElement('span');body.textContent=text;item.append(author,body);host.append(item);
-  setTimeout(()=>item.remove(),2800);setTimeout(()=>{if(!host.childElementCount)host.remove();},3000);
+  const text = String(msg?.text || '').trim().slice(0, 300);
+  if (!text) return;
+  const fx = {text, expiresAt: Date.now() + 3000};
+  state.peerChatFx = fx;
+  clearTimeout(chatFxTimer);
+  chatFxTimer = setTimeout(() => {
+    if (state.peerChatFx === fx) { state.peerChatFx = null; render(); }
+  }, 3000);
 };
 const showBattleFx = (lane, kind) => {
   const labels = { miss: 'ПРОМАХ', hit: 'РАНИЛ', sunk: 'УБИЛ' };
@@ -2082,6 +2087,18 @@ const render = () => {
   const root = $('screen-root');
   const subtitle = $('screen-subtitle');
   if (!root || !subtitle) return;
+  if (!state.network.connected && !isLaunchCancelled() &&
+      (new URLSearchParams(location.search).has('privateInvite') || state.privateLaunchPending)) {
+    subtitle.textContent = 'Подключение к сопернику';
+    root.replaceChildren();
+    const pending = document.createElement('section');
+    pending.className = 'wh-card'; pending.setAttribute('role', 'status');
+    pending.textContent = 'Подключаемся к приглашению…';
+    root.append(pending);
+    document.querySelectorAll('.wh-tab').forEach(button => { button.disabled = true; });
+    return;
+  }
+  document.querySelectorAll('.wh-tab').forEach(button => { button.disabled = false; });
   const scrolling=document.scrollingElement;
   const top=scrolling?.scrollTop || 0;
   const rootTop=root.scrollTop;
@@ -2187,7 +2204,7 @@ const render = () => {
     return;
   }
 };
-const showRecoveryDialog = (message, confirmAction = false) => new Promise(resolve => {
+const showRecoveryDialog = (message, confirmAction = false, confirmText = 'Запросить завершение') => new Promise(resolve => {
   const overlay = document.createElement('div');
   overlay.setAttribute('role', 'dialog');
   overlay.setAttribute('aria-modal', 'true');
@@ -2203,7 +2220,7 @@ const showRecoveryDialog = (message, confirmAction = false) => new Promise(resol
   cancel.onclick = () => finish(false);
   box.append(title, text, cancel);
   if (confirmAction) {
-    const accept = document.createElement('button'); accept.type = 'button'; accept.className = 'wh-btn'; accept.textContent = 'Запросить завершение'; accept.onclick = () => finish(true); box.appendChild(accept);
+    const accept = document.createElement('button'); accept.type = 'button'; accept.className = 'wh-btn'; accept.textContent = confirmText; accept.onclick = () => finish(true); box.appendChild(accept);
   }
   overlay.appendChild(box); document.body.appendChild(overlay); document.addEventListener('keydown', onKey);
 });
@@ -2549,12 +2566,14 @@ sessionReady = waitForHostBridge()
     }
     const privateInviteId = params.get('privateInvite');
     if (privateInviteId && !isLaunchCancelled()) {
+      state.privateLaunchPending = true;
+      render();
       stripLaunchParams();
       try {
         try { await session.connectPrivateInvite(privateInviteId); }
         catch(error) {
           if(error.message!=='account_game_owned_elsewhere') throw error;
-          if(!await showRecoveryDialog('Эта игра уже открыта в другой вкладке или на другом устройстве. Восстановить здесь? Старое окно потеряет управление игрой.',true)) throw error;
+          if(!await showRecoveryDialog('Эта игра уже открыта в другой вкладке или на другом устройстве. Восстановить здесь? Старое окно потеряет управление игрой.',true,'Восстановить здесь')) throw error;
           await session.connectPrivateInvite(privateInviteId,{resume:true});
         }
         state.network.active = true; state.network.ranked = true; state.network.status = 'connecting';
@@ -2565,6 +2584,7 @@ sessionReady = waitForHostBridge()
         await session.bridge._req('game_draft',{write:true,roomId:session.bridge.roomId,draft:{kind:'invitation',gameId:GAME_ID,invite:state.invite,transport:session.getTransportSnapshot(),savedAt:Date.now()}});
         render();
       } catch (error) { toast(`Не удалось подключиться к приглашению: ${error.message}`); }
+      finally { state.privateLaunchPending = false; render(); }
     }
     const inviteFriendId = params.get('inviteFriend');
     if (!privateInviteId && inviteFriendId && !isLaunchCancelled()) {
@@ -2755,8 +2775,12 @@ input,textarea{-webkit-user-select:auto;user-select:auto}
 
 /* Network flow clarity and compact user chat overlays */
 .wh-invite-card{max-width:680px;margin-inline:auto}.wh-invite-description{color:var(--wh-muted);line-height:1.45}.wh-invite-details{overflow-wrap:anywhere}.wh-invite-code{text-align:center}.wh-invite-code strong{display:inline-block;margin-top:8px;color:var(--wh-cyan);font-size:2rem;letter-spacing:.16em}.wh-invite-url span{overflow-wrap:anywhere}.wh-network-indicator{position:relative;z-index:2}
-.wh-chat-toast-stack{position:fixed;z-index:90;top:calc(env(safe-area-inset-top) + 78px);left:50%;width:min(90vw,520px);transform:translateX(-50%);display:grid;gap:8px;pointer-events:none}.wh-chat-toast{display:grid;gap:3px;padding:10px 14px;border:1px solid rgba(116,196,255,.55);border-radius:14px;background:rgba(12,30,62,.96);box-shadow:0 8px 26px rgba(0,0,0,.35);color:#e6f5ff;animation:whChatToastIn .18s ease-out}.wh-chat-toast b{color:#74c4ff;font-size:12px}.wh-chat-toast span{overflow-wrap:anywhere;font-size:14px;line-height:1.35}@keyframes whChatToastIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
-@media(max-width:600px){.wh-topbar{padding-top:calc(8px + env(safe-area-inset-top));min-height:calc(68px + env(safe-area-inset-top))}.wh-content{inset:calc(68px + env(safe-area-inset-top)) 0 calc(68px + env(safe-area-inset-bottom));padding:12px}.wh-network-indicator{grid-template-columns:11px minmax(0,1fr);gap:4px 8px;padding:9px 10px}.wh-network-main{display:grid;gap:2px;align-items:start}.wh-network-main em,.wh-network-indicator small{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}.wh-network-main b{font-size:11px}.wh-network-main em{font-size:12px;line-height:1.3}.wh-network-indicator small{font-size:9px;line-height:1.25}.wh-chat-toast-stack{top:calc(env(safe-area-inset-top) + 74px)}}
+@keyframes whChatToastIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
+@media(max-width:600px){.wh-topbar{padding-top:calc(8px + env(safe-area-inset-top));min-height:calc(68px + env(safe-area-inset-top))}.wh-content{inset:calc(68px + env(safe-area-inset-top)) 0 calc(68px + env(safe-area-inset-bottom));padding:12px}.wh-network-indicator{grid-template-columns:11px minmax(0,1fr);gap:4px 8px;padding:9px 10px}.wh-network-main{display:grid;gap:2px;align-items:start}.wh-network-main em,.wh-network-indicator small{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}.wh-network-main b{font-size:11px}.wh-network-main em{font-size:12px;line-height:1.3}.wh-network-indicator small{font-size:9px;line-height:1.25}}
+
+/* Rival messages are independent of system battle FX and never carry author labels. */
+.wh-peer-chat-fx{position:absolute;left:7%;right:7%;top:35%;z-index:9;pointer-events:none;color:#74c4ff;text-align:center;overflow-wrap:anywhere;font-size:clamp(18px,5vw,28px);font-weight:950;line-height:1.2;text-shadow:0 0 10px rgba(116,196,255,.6),0 4px 14px #000;animation:whPeerChatIn .2s ease-out both}
+@keyframes whPeerChatIn{from{opacity:0;transform:translateY(8px) scale(.9)}to{opacity:1;transform:translateY(0) scale(1)}}
 
 //=================================================
 // FILE: /.github/workflows/validate.yml
@@ -5868,6 +5892,13 @@ export const renderBattle = (root, state, actions) => {
   enemy.querySelector('[data-act="auto"]')?.addEventListener('click', actions.toggleAutoBattle);
 
   enemy.append(renderFx(state, 'enemy'));
+  if (state.peerChatFx?.expiresAt > Date.now()) {
+    const message = document.createElement('div');
+    message.className = 'wh-peer-chat-fx';
+    message.setAttribute('role', 'status');
+    message.textContent = state.peerChatFx.text;
+    enemy.append(message);
+  }
   enemy.append(renderBoard(state.enemyBoard, {
     mode: 'enemy',
     target: state.selectedTarget,
@@ -5965,7 +5996,7 @@ const renderFairPlay = state => {
           <b>${economy.status || 'locking'}</b>
         </div>
       ` : ''}
-      ${(turn.synchronizationWarnings || []).length ? `<p>Отклонено событий синхронизации: ${turn.synchronizationWarnings.length}. Последнее: ${String(turn.synchronizationWarnings.at(-1)?.reason || '').replace(/[^a-z_]/g, '')}</p>` : ''}
+      ${(turn.synchronizationWarnings || []).length ? `<p>Отклонено сетевых событий (не число пропущенных ходов): ${turn.synchronizationWarnings.length}. Последнее: ${String(turn.synchronizationWarnings.at(-1)?.reason || '').replace(/[^a-z_]/g, '')}</p>` : ''}
       <p>${turnBad
         ? `Turn guard: ${turn.note || 'есть нарушение очередности.'}`
         : ranked.error ||
