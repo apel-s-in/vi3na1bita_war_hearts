@@ -97,9 +97,11 @@ const runRankedRps = async ({
   state,
   session,
   choice,
-  attempts = 10,
-  intervalMs = 6000
+  attempts = 14,
+  intervalMs = 750
 } = {}) => {
+  // Short foreground burst; exponential backoff caps prolonged waiting.
+  const pollDelay = index => Math.min(6000, Math.max(750, Number(intervalMs) || 750) * 2 ** Math.floor(index / 2));
   const ranked = ensureRankedState(state);
   const selected = String(choice || '');
   if (!['rock', 'scissors', 'paper'].includes(selected)) {
@@ -125,7 +127,7 @@ const runRankedRps = async ({
   if (attemptState.selected !== selected) throw new Error('ranked_rps_choice_locked');
   for (let n = 0; current.economy?.status !== 'funded' && n < attempts; n++) {
     if (session.recovering || isRankedTerminal(current.serverStatus)) throw new Error('game_recovery_in_progress');
-    await wait(intervalMs);
+    await wait(document.hidden ? 6000 : pollDelay(n));
     if (!document.hidden) current = await refreshRankedMatchStatus({ state, session });
   }
   if (current.economy?.status !== 'funded') throw new Error('ranked_escrow_not_funded');
@@ -137,10 +139,10 @@ const runRankedRps = async ({
     if (session.recovering || isRankedTerminal(ranked.serverStatus)) throw new Error('game_recovery_in_progress');
     if (ranked.firstPlayerId || ranked.rps?.canReveal) break;
     if (document.hidden) {
-      await wait(Math.max(intervalMs, 1800));
+      await wait(6000);
       continue;
     }
-    await wait(intervalMs);
+    await wait(pollDelay(attempt));
     await refreshRankedMatchStatus({ state, session });
   }
   if (ranked.firstPlayerId) return ranked;
@@ -154,10 +156,10 @@ const runRankedRps = async ({
     if (session.recovering || isRankedTerminal(ranked.serverStatus)) throw new Error('game_recovery_in_progress');
     if (ranked.firstPlayerId || ranked.rps?.roundStatus === 'draw' || Number(ranked.rps?.round || 1) > round) break;
     if (document.hidden) {
-      await wait(Math.max(intervalMs, 1800));
+      await wait(6000);
       continue;
     }
-    await wait(intervalMs);
+    await wait(pollDelay(attempt));
     await refreshRankedMatchStatus({ state, session });
   }
   return ranked;
