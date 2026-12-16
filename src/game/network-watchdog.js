@@ -101,7 +101,7 @@ export const createNetworkWatchdog = ({ state, session, render, addSystemMessage
     if (wd.warning && silence < wd.softTimeoutMs) clearWarning();
   };
   const tick = () => {
-    if (paused || document.hidden) return;
+    if (paused || document.hidden || (state.phase==='finished'&&!state.network?.awaitingReveal)) return;
     if (!state.network?.active) return;
     sendPingIfNeeded();
     checkPending();

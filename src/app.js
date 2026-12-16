@@ -1,16 +1,19 @@
+import { canRevealFinalFleet } from './game/final-privacy.js';
+import { createConnectionRecovery } from './game/connection-recovery.js';
+import { createMatchAudit } from './game/match-audit.js';
 import { createEmptyBoard, createFleet, autoPlaceFleet, syncFleetToBoard, formatCellName, getShipCellsAt, isShipSunk, markSunkPerimeter } from './game/board.js';
 import { createInitialState } from './game/state.js';
 import { pickSmartTarget } from './game/targeting.js';
 import { applyRevealToBoard, createSalt, packBoardReveal, validateRevealLayout } from './game/fair-play.js';
 import { createMatchPersistence } from './game/match-persistence.js';
-import { WarHeartsSession } from './net/war-hearts-session.js';
-import { createNetworkCombat } from './game/network-combat.js?rev=20261216-rps-ui-1';
-import { createNetworkWatchdog } from './game/network-watchdog.js';
+import { WarHeartsSession } from './net/war-hearts-session.js?rev=20261216-wake-recovery-1';
+import { createNetworkCombat } from './game/network-combat.js?rev=20261216-wake-recovery-1';
+import { createNetworkWatchdog } from './game/network-watchdog.js?rev=20261216-wake-recovery-1';
 import { renderMenu } from './screens/menu.js';
 import { renderOpponentSelect } from './screens/opponent-select.js';
 import { renderField } from './screens/field.js';
 import { renderInviteWait } from './screens/invite-wait.js';
-import { renderBattle } from './screens/battle.js';
+import { renderBattle } from './screens/battle.js?rev=20261216-wake-recovery-1';
 const $ = id => document.getElementById(id);
 const GAME_ID = 'war_hearts';
 let hostBridgeId = '';
@@ -69,7 +72,10 @@ window.addEventListener('message', e => {
     if (!restoreMatchDraft()) render();
     return;
   }
+  if (d.type === 'GC_SCREEN_STATUS') {state.screenWakeStatus=String(d.payload?.status||'unknown');matchAudit.update();return;}
   if (d.type === 'GC_RESTORE_GAME') {
+    lastScreenActive=null;
+    connectionRecovery?.start();
     document.body.dataset.screen = state.screen || 'menu';
     $('app')?.removeAttribute('hidden');
     $('screen-root')?.removeAttribute('hidden');
@@ -97,6 +103,9 @@ let inviteTimer = 0;
 let matchPersistence = null;
 let networkCombat = null;
 let networkWatchdog = null;
+let connectionRecovery=null;
+const matchAudit=createMatchAudit({state,postToHost});
+let lastScreenActive=null;
 let sessionReady = Promise.resolve(false);
 let lanJoinPromise = null;
 const saveMatchDraftNow = () => matchPersistence?.saveMatchDraftNow();
@@ -266,9 +275,10 @@ const finishMatch = (result, message) => {
   clearTimeout(playerAutoTimer);
   clearTimeout(computerTimer);
   state.matchStats.finishedAt = Date.now();
-  revealFinalBoards();
+  if(canRevealFinalFleet(state)){revealFinalBoards();}
+  else {state.fairPlay.revealed=false;state.network.awaitingReveal=false;}
   addSystemMessage(message);
-  addSystemMessage('Расстановки раскрыты. Проверка правил завершена.');
+  if(canRevealFinalFleet(state))addSystemMessage('Бой завершён уничтожением флота.');
   if (state.soloRoom) { state.soloRoom = false; session.close().catch(() => {}); clearMatchDraft(); }
   if (state.opponent?.type === 'network') {
     networkCombat?.sendMatchFinished(result);
@@ -1305,6 +1315,17 @@ const render = () => {
   const root = $('screen-root');
   const subtitle = $('screen-subtitle');
   if (!root || !subtitle) return;
+  matchAudit.update();
+  const screenActive=['setup','rps','player','computer'].includes(state.phase)&&!state.restoredDraft;
+  if(screenActive!==lastScreenActive){lastScreenActive=screenActive;postToHost('GC_SCREEN_ACTIVE',{active:screenActive});}
+  document.getElementById('wh-connection-recovery')?.remove();
+  if(connectionRecovery&&state.connectionRecovery?.manual&&screenActive&&!document.hidden){
+    const panel=document.createElement('div');panel.id='wh-connection-recovery';
+    panel.style.cssText='position:fixed;inset:35% 12px auto;z-index:10000;padding:20px;border-radius:18px;background:#181a30f5;color:white;border:1px solid #9180cb;text-align:center';
+    const text=document.createElement('p');text.textContent='Связь пока не восстановилась. Попробовать ещё раз без выхода из боя?';
+    const button=document.createElement('button');button.className='wh-btn';button.type='button';button.textContent=state.connectionRecovery.busy?'Восстанавливаем…':'Восстановить соединение';button.disabled=state.connectionRecovery.busy;button.onclick=()=>void connectionRecovery.manual();
+    panel.append(text,button);document.body.append(panel);
+  }
   if (state.privateLaunchNotice) {
     subtitle.textContent = 'Состояние подключения';
     const panel = document.createElement('section');
@@ -1733,7 +1754,7 @@ const bind = () => {
     networkCombat?.onConnected(state.opponent.name);
     networkWatchdog?.touchPeer();
     addSystemMessage('Сетевое соединение установлено.');
-    const canStartPreparation = !['setup', 'rps', 'player', 'computer'].includes(state.phase);
+    const canStartPreparation = !['setup', 'rps', 'player', 'computer', 'finished'].includes(state.phase);
     if (canStartPreparation) {
       networkCombat?.startNetworkPreparation({
         initiator: session.room?.role !== 'guest'
@@ -1749,6 +1770,7 @@ const bind = () => {
   session.onDisconnect = () => {
     if (state.phase === 'finished' || (['settled','forfeited','disputed','aborted','refunded'].includes(state.ranked?.serverStatus) && ['paid','refunded','not_required'].includes(state.ranked?.economy?.status))) return;
     networkCombat?.onDisconnected();
+    connectionRecovery?.start();
     networkWatchdog?.warn('Соединение с соперником потеряно.', { hard: true });
     addSystemMessage('Соединение с соперником потеряно.');
     render();
@@ -1761,6 +1783,7 @@ const bind = () => {
     scheduleSaveMatchDraft();
   };
   session.onGameData = msg => {
+    if(msg?.payload?.matchId && msg.payload.matchId===state.matchStats?.matchId)connectionRecovery?.peer();
     networkWatchdog?.touchPeer();
     networkCombat?.handleGameData(msg);
   };
@@ -1783,6 +1806,7 @@ document.addEventListener('visibilitychange', () => {
   clearInterval(inviteTimer);
   inviteTimer = 0;
 });
+connectionRecovery=createConnectionRecovery({state,session,render});
 bind();
 render();
 sessionReady = waitForHostBridge()

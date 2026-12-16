@@ -1,3 +1,4 @@
+import { canRevealFinalFleet } from '../game/final-privacy.js';
 import { renderBoard } from '../ui/board-view.js';
 import { renderChat } from '../ui/chat-view.js';
 import { renderNetworkIndicator } from '../ui/network-indicator.js';
@@ -6,7 +7,7 @@ export const renderBattle = (root, state, actions) => {
   const wrap = document.createElement('section');
   wrap.className = 'wh-grid-wrap';
 
-  if (state.opponent?.type === 'network' || state.network?.active) {
+  if (state.phase !== 'finished' && (state.opponent?.type === 'network' || state.network?.active)) {
     wrap.append(renderNetworkIndicator(state));
   }
   
@@ -19,7 +20,6 @@ export const renderBattle = (root, state, actions) => {
         <span>${state.result === 'win' ? 'Поле сохранено. Можно взять реванш.' : 'Поле сохранено. Можно сыграть ещё раз.'}</span>
       </div>
       ${renderStats(state)}
-      ${renderFairPlay(state)}
       <div class="wh-match-result-actions">
         <button class="wh-btn" type="button" data-act="rematch">РЕВАНШ</button>
         <button class="wh-btn secondary" type="button" data-act="menu">В главное меню</button>
@@ -56,7 +56,7 @@ export const renderBattle = (root, state, actions) => {
   enemy.append(renderBoard(state.enemyBoard, {
     mode: 'enemy',
     target: state.selectedTarget,
-    revealShips: state.phase === 'finished' || !!state.fairPlay?.revealed,
+    revealShips: canRevealFinalFleet(state),
     onCell: state.phase === 'player' ? actions.shootCell : null
   }));
 
@@ -75,7 +75,7 @@ export const renderBattle = (root, state, actions) => {
 
   const tools = document.createElement('div');
   tools.className = 'wh-card';
-  tools.append(renderChat(state.chat, actions.sendChat));
+  tools.append(renderChat(state.phase==='finished' ? (state.chat||[]).filter(m=>m.from!=='Система') : state.chat, actions.sendChat));
 
   wrap.append(enemy, mine, tools);
   root.append(wrap);
@@ -89,77 +89,6 @@ const renderFx = (state, lane) => {
   return el;
 };
 
-const renderFairPlay = state => {
-  const fp = state.fairPlay || {};
-  const shots = state.networkShots || {};
-  const turn = state.networkTurn || {};
-  const myOk = fp.myLayoutOk === true;
-  const enemyCommitBad = fp.enemyCommitOk === false;
-  const enemyLayoutBad = fp.enemyLayoutOk === false;
-  const transcriptBad = fp.enemyTranscriptOk === false || shots.enemyTranscriptOk === false;
-  const turnBad = turn.ok === false;
-  const enemyOk = fp.enemyLayoutOk === true && fp.enemyCommitOk === true && !transcriptBad;
-  const transcriptOk = fp.enemyTranscriptOk === true || shots.enemyTranscriptOk === true;
-
-  const ranked = state.ranked || {};
-  const rankedBad =
-    ranked.serverStatus === 'disputed' ||
-    ranked.submitStatus === 'failed';
-  const rankedOk = [
-    'settled',
-    'forfeited'
-  ].includes(ranked.serverStatus);
-  const economy = ranked.economy || {};
-  const economyOk = [
-    'paid',
-    'refunded',
-    'not_required'
-  ].includes(economy.status);
-
-  return `
-    <div class="wh-fairplay">
-      <div class="${myOk ? 'is-ok' : 'is-warn'}">
-        <span>Твоя доска</span>
-        <b>${myOk ? 'правила OK' : 'проверка'}</b>
-      </div>
-      <div class="${enemyOk ? 'is-ok' : enemyCommitBad || enemyLayoutBad ? 'is-bad' : 'is-warn'}">
-        <span>Доска соперника</span>
-        <b>${enemyOk ? 'честность OK' : enemyCommitBad ? 'commit ошибка' : enemyLayoutBad ? 'правила нарушены' : 'ожидает reveal'}</b>
-      </div>
-      <div class="${transcriptOk ? 'is-ok' : transcriptBad ? 'is-bad' : 'is-warn'}">
-        <span>История выстрелов</span>
-        <b>${transcriptOk ? 'выстрелы OK' : transcriptBad ? 'есть расхождения' : 'проверка'}</b>
-      </div>
-      <div class="${turnBad ? 'is-bad' : 'is-ok'}">
-        <span>Очередность ходов</span>
-        <b>${turnBad ? 'нарушена' : 'порядок OK'}</b>
-      </div>
-      ${state.network?.ranked ? `
-        <div class="${rankedOk ? 'is-ok' : rankedBad ? 'is-bad' : 'is-warn'}">
-          <span>Ranked V2</span>
-          <b>${rankedOk
-            ? 'server settled'
-            : rankedBad
-              ? 'server rejected'
-              : ranked.submitStatus === 'submitted'
-                ? 'ждём соперника'
-                : 'подготовка'}</b>
-        </div>
-        <div class="${economyOk ? 'is-ok' : economy.status === 'paying' || economy.status === 'refunding' ? 'is-warn' : 'is-warn'}">
-          <span>Escrow · ${Number(economy.stakeEach || 100)} ♦</span>
-          <b>${economy.status || 'locking'}</b>
-        </div>
-      ` : ''}
-      ${(turn.synchronizationWarnings || []).length ? `<p>Отклонено сетевых событий (не число пропущенных ходов): ${turn.synchronizationWarnings.length}. Последнее: ${String(turn.synchronizationWarnings.at(-1)?.reason || '').replace(/[^a-z_]/g, '')}</p>` : ''}
-      <p>${turnBad
-        ? `Turn guard: ${turn.note || 'есть нарушение очередности.'}`
-        : ranked.error ||
-          fp.note ||
-          shots.note ||
-          'После финала обе расстановки и результаты выстрелов сверяются.'}</p>
-    </div>
-  `;
-};
 const renderStats = state => {
   const s = state.matchStats || {};
   const started = s.startedAt || Date.now();

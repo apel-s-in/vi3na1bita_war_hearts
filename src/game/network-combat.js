@@ -1,3 +1,4 @@
+import { canRevealFinalFleet } from './final-privacy.js';
 import { MessageType } from './protocol.js';
 import { verifyShotResultsAgainstReveal } from './shot-verifier.js';
 import { canSendNetworkShot, clearOutgoingShotExpectation, createNetworkTurnState, recordIncomingShot, recordIncomingShotResult, recordOutgoingShot, recordTurnViolation, verifyIncomingShot, verifyIncomingShotResult } from './turn-guard.js';
@@ -462,6 +463,7 @@ export const createNetworkCombat = ({
     }
   };
   const sendBoardReveal = () => {
+    if(!canRevealFinalFleet(state)){state.network.awaitingReveal=false;return false;}
     if (state.network.myRevealSent) return false;
     const reveal = packBoardReveal(state.myBoard);
     const layoutCheck = validateRevealLayout(reveal);
@@ -482,6 +484,7 @@ export const createNetworkCombat = ({
     return true;
   };
   const receiveBoardReveal = async msg => {
+    if(!canRevealFinalFleet(state)){state.network.awaitingReveal=false;return;}
     const payload = msg.payload || {};
     const reveal = payload.reveal;
     state.fairPlay.enemyReveal = reveal;
@@ -543,6 +546,7 @@ export const createNetworkCombat = ({
   const receiveMatchFinished = msg => {
     const payload = msg.payload || {};
     const peerResult = payload.result || 'unknown';
+    if(payload.reason)state.ranked.endReason=String(payload.reason).slice(0,40);
     if (payload.reason === 'surrender') state.ranked.endReason = 'surrender';
     addSystemMessage(`Соперник сообщил финал матча: ${peerResult}.`);
     if (state.phase !== 'finished') {
@@ -553,7 +557,14 @@ export const createNetworkCombat = ({
       const myReveal = packBoardReveal(state.myBoard);
       const myCheck = validateRevealLayout(myReveal);
       state.fairPlay = { ...state.fairPlay, myReveal, myLayoutOk: myCheck.ok, revealed: !!state.fairPlay.enemyReveal, note: state.fairPlay.enemyReveal ? state.fairPlay.note : 'матч завершён, ожидается BOARD_REVEAL соперника' };
-      sendBoardReveal();
+      if(canRevealFinalFleet(state))sendBoardReveal();
+      else {
+        state.fairPlay.revealed=false;state.network.awaitingReveal=false;
+        if(state.network.ranked&&state.ranked.matchId){
+          // Settlement is server-authoritative and does not require exposing boards for surrender.
+          void waitForRankedSettlement({state,session}).then(()=>{render();saveMatchDraftNow();}).catch(()=>{});
+        }
+      }
       render();
       saveMatchDraftNow();
     }
