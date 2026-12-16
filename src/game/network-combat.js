@@ -207,6 +207,18 @@ export const createNetworkCombat = ({
     render();
     scheduleSaveMatchDraft();
   };
+  const showRpsOutcome = ({ ranked, choice, draw = false }) => {
+    document.querySelectorAll('.wh-rps-outcome').forEach(el=>el.remove());
+    const panel=document.createElement('section');
+    panel.className='wh-rps-outcome';panel.setAttribute('role','status');panel.setAttribute('aria-live','polite');
+    const mine=ranked.firstPlayerId===ranked.playerId;
+    const own=draw?choice:ranked.rps?.choices?.[ranked.playerId];
+    const peer=draw?choice:ranked.rps?.choices?.[ranked.peerPlayerId];
+    const card=(label,id)=>{const item=RPS_CHOICES.find(c=>c.id===id);return `<div><small>${label}</small><span>${item?.icon||'?'}</span><b>${escapeHtml(item?.label||'Знак не получен')}</b></div>`;};
+    panel.innerHTML=`<div class="wh-rps-outcome-card ${draw?'is-draw':mine?'is-win':'is-peer'}"><div class="wh-rps-versus">${card('Вы',own)}<em>VS</em>${card('Соперник',peer)}</div><h2>${draw?'Ничья':mine?'Ваш первый ход':'Первым ходит соперник'}</h2><p>${draw?'Ещё раунд — выберите новый знак':'Розыгрыш завершён'}</p></div>`;
+    document.body.append(panel);
+    setTimeout(()=>panel.remove(),draw?1600:2200);
+  };
   const openNetworkRpsModal = () => {
     clearModal('.wh-rps-modal-overlay');
     state.networkRps.active = true;
@@ -245,14 +257,17 @@ export const createNetworkCombat = ({
     document.body.appendChild(overlay);
     overlay.querySelectorAll('[data-choice]').forEach(button => {
       button.addEventListener('click', async () => {
+        if(button.disabled || !overlay.isConnected || state.phase!=='rps')return;
         const choice = button.dataset.choice;
         const text = overlay.querySelector('#wh-net-rps-text');
         state.networkRps.myChoice = choice;
         overlay.querySelectorAll('[data-choice]').forEach(item => {
           item.disabled = true;
+          item.classList.toggle('is-selected', item.dataset.choice===choice);
+          item.setAttribute('aria-pressed',String(item.dataset.choice===choice));
         });
         if (text) {
-          text.textContent = `Вы выбрали: ${getChoiceLabel(choice)}. ` + 'Commit отправляется серверу...';
+          text.textContent = `Вы выбрали: ${getChoiceLabel(choice)}. ` + 'Ожидаем выбор соперника…';
         }
         setNetworkStatus('Отправляем скрытый RPS commit серверу...', 'waiting');
         try {
@@ -261,7 +276,9 @@ export const createNetworkCombat = ({
             if (text) {
               text.textContent = 'Сервер проверил оба reveal.';
             }
+            if(!overlay.isConnected || state.phase!=='rps')return;
             applyFirstTurn(ranked.firstPlayerId);
+            showRpsOutcome({ranked,choice});
             return;
           }
           if (ranked.rps?.roundStatus === 'draw' || Number(ranked.rps?.round || 1) > Number(state.networkRps?.round || 1)) {
@@ -269,7 +286,10 @@ export const createNetworkCombat = ({
               text.textContent = 'Ничья. Сервер открыл следующий раунд.';
             }
             setNetworkStatus('Ничья в серверном RPS. Повторяем.', 'waiting');
-            setTimeout(openNetworkRpsModal, 900);
+            if(!overlay.isConnected || state.phase!=='rps')return;
+            showRpsOutcome({ranked,choice,draw:true});
+            const round=state.networkRps.round;
+            setTimeout(()=>{if(overlay.isConnected && state.phase==='rps' && state.networkRps.round===round)openNetworkRpsModal();},1600);
             return;
           }
           throw new Error('ranked_rps_result_timeout');

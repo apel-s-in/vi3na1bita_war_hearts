@@ -4,7 +4,7 @@ import { pickSmartTarget } from './game/targeting.js';
 import { applyRevealToBoard, createSalt, packBoardReveal, validateRevealLayout } from './game/fair-play.js';
 import { createMatchPersistence } from './game/match-persistence.js';
 import { WarHeartsSession } from './net/war-hearts-session.js';
-import { createNetworkCombat } from './game/network-combat.js';
+import { createNetworkCombat } from './game/network-combat.js?rev=20261216-rps-ui-1';
 import { createNetworkWatchdog } from './game/network-watchdog.js';
 import { renderMenu } from './screens/menu.js';
 import { renderOpponentSelect } from './screens/opponent-select.js';
