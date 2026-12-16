@@ -87,12 +87,15 @@ vi3na1bita_war_hearts/
 │   │   ├── match-persistence.js
 │   │   ├── network-combat.js
 │   │   ├── network-watchdog.js
+│   │   ├── private-chat-state.cjs
+│   │   ├── private-chat-state.js
 │   │   ├── protocol.js
 │   │   ├── ranked-v2.js
 │   │   ├── rules.js
 │   │   ├── shot-verifier.js
 │   │   ├── state.js
 │   │   ├── targeting.js
+│   │   ├── test-private-chat.cjs
 │   │   └── turn-guard.js
 │   ├── net/
 │   │   └── war-hearts-session.js
@@ -115,7 +118,7 @@ vi3na1bita_war_hearts/
 ├── index.html
 └── styles.css
 
-Сгенерировано: 2026-12-16 17:19:16 UTC
+Сгенерировано: 2026-12-16 18:28:07 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -923,17 +926,46 @@ const attachPrivateGameChat = async () => {
   privateChatCore = { identity: { friendId: state.snapshot?.friend?.friendId || '', displayName: state.player.name }, getChatMessages: arg => request('getChatMessages',[arg]), sendChatMessage: arg => request('sendChatMessage',[arg]), markChatRead: arg => request('markChatRead',[arg]) };
   try {
     const response = await request('getChatMessages',[{friendId:peerId,after:0}]);
-    privateChat = Array.isArray(response) ? response : response?.items || [];
+    const initialMessages = Array.isArray(response) ? response : Array.isArray(response?.items) ? response.items : null;
+    if (!initialMessages) throw new Error('friends_chat_response_invalid');
+    privateChat = initialMessages;
     privateChatLastAt = privateChat.reduce((at,m)=>Math.max(at,Number(m.createdAt||0),Number(m.updatedAt||0)),0);
     window.__warHeartsPrivateChat = { friendId: peerId, pushIncomingChat: push => { if (!privateChatCore) return false; void refreshPrivateGameChat(); return true; } };
     session.sendCanonicalChat = text => { void privateChatCore.sendChatMessage({toFriendId:peerId,text:String(text||'').slice(0,1000),clientMsgId:`wh_${Date.now()}_${Math.random().toString(36).slice(2,8)}`}).then(()=>refreshPrivateGameChat()).catch(error=>toast(`Сообщение не отправлено: ${error.message}`)); };
     await refreshPrivateGameChat();
-    privateChatLoadTimer = setInterval(()=>void refreshPrivateGameChat(),15000);
+    if (privateChatCore && privateChatFriendId === peerId) privateChatLoadTimer = setInterval(()=>void refreshPrivateGameChat(),15000);
     return true;
-  } catch(error) { toast(`Защищённый чат недоступен: ${error.message}`); return false; }
+  } catch(error) {
+    // Optional friend chat must never block ranked RPS or the battle renderer.
+    clearInterval(privateChatLoadTimer); privateChatLoadTimer = 0;
+    privateChat = []; privateChatCore = null; privateChatFriendId = ''; privateChatLoading = false;
+    window.__warHeartsPrivateChat = null; session.sendCanonicalChat = null;
+    try { toast(`Защищённый чат временно недоступен: ${error.message}`); } catch {}
+    return false;
+  }
 };
 const pendingGameChat = new Map();
-const refreshPrivateGameChat = async () => { if (!privateChatFriendId || privateChatLoading) return; privateChatLoading = true; try { const rows=await privateChatCore.getChatMessages({friendId:privateChatFriendId,after:privateChatLastAt}); for(const msg of rows||[]) { privateChatLastAt=Math.max(privateChatLastAt,Number(msg.createdAt||0),Number(msg.updatedAt||0)); if(!privateChat.some(x=>x.msgId===msg.msgId)) privateChat.push(msg); } render(); } catch {} finally { privateChatLoading=false; } };
+const refreshPrivateGameChat = async () => {
+  if (!privateChatFriendId || !privateChatCore || privateChatLoading) return;
+  privateChatLoading = true;
+  try {
+    const response = await privateChatCore.getChatMessages({friendId:privateChatFriendId,after:privateChatLastAt});
+    const rows = Array.isArray(response) ? response : Array.isArray(response?.items) ? response.items : null;
+    if (!rows) throw new Error('friends_chat_response_invalid');
+    for (const msg of rows) {
+      if (!msg || typeof msg !== 'object') continue;
+      privateChatLastAt = Math.max(privateChatLastAt,Number(msg.createdAt||0),Number(msg.updatedAt||0));
+      if (!privateChat.some(x=>x.msgId===msg.msgId)) privateChat.push(msg);
+    }
+    render();
+  } catch (error) {
+    // Stop an unauthorized/failed optional chat poll instead of retrying every 15s.
+    clearInterval(privateChatLoadTimer); privateChatLoadTimer = 0;
+    privateChat = []; privateChatCore = null; privateChatFriendId = '';
+    window.__warHeartsPrivateChat = null; session.sendCanonicalChat = null;
+    try { toast(`Защищённый чат временно недоступен: ${error?.message || 'ошибка'}`); } catch {}
+  } finally { privateChatLoading=false; }
+};
 
 let computerTimer = 0;
 let playerAutoTimer = 0;
@@ -2291,7 +2323,8 @@ const render = () => {
   }
   if (state.screen === 'battle') {
     subtitle.textContent = 'Боевая сессия';
-    const battleState = privateChatCore ? { ...state, privateChatMessages: [...privateChat, ...(state.chat || []).filter(m => m.from === 'Система').map(m=>({...m,from:'Система',isSystem:true}))] } : state;
+    const safePrivateChat = Array.isArray(privateChat) ? privateChat : [];
+    const battleState = privateChatCore ? { ...state, privateChatMessages: [...safePrivateChat, ...(Array.isArray(state.chat) ? state.chat : []).filter(m => m?.from === 'Система').map(m=>({...m,from:'Система',isSystem:true}))] } : state;
     renderBattle(root, battleState, actions);
     requestAnimationFrame(() => postToHost('GC_GAME_VISIBLE'));
     return;
@@ -4906,6 +4939,27 @@ export const createNetworkWatchdog = ({ state, session, render, addSystemMessage
 };
 
 //=================================================
+// FILE: /src/game/private-chat-state.js
+// Canonical, fail-closed normalization for optional embedded private chat.
+// A failed chat RPC must never poison the game renderer or ranked state.
+export const normalizePrivateChatMessages = value => {
+  if (Array.isArray(value)) return value.filter(item => item && typeof item === 'object');
+  if (value && typeof value === 'object' && Array.isArray(value.items)) {
+    return value.items.filter(item => item && typeof item === 'object');
+  }
+  return null;
+};
+
+export const composeBattlePrivateChat = (privateMessages, chatCore, gameMessages) => {
+  if (!chatCore) return null;
+  const privateRows = normalizePrivateChatMessages(privateMessages) || [];
+  const systemRows = (Array.isArray(gameMessages) ? gameMessages : [])
+    .filter(message => message?.from === 'Система')
+    .map(message => ({ ...message, from: 'Система', isSystem: true }));
+  return [...privateRows, ...systemRows];
+};
+
+//=================================================
 // FILE: /src/game/protocol.js
 export const PROTOCOL_VERSION = 'war-hearts-v0.1';
 
@@ -7133,4 +7187,38 @@ export const renderProfileCard = (player, stats = {}) => {
   `;
   return el;
 };
+
+//=================================================
+// FILE: /src/game/private-chat-state.cjs
+'use strict';
+const normalizePrivateChatMessages=value=>{if(Array.isArray(value))return value.filter(x=>x&&typeof x==='object');if(value&&typeof value==='object'&&Array.isArray(value.items))return value.items.filter(x=>x&&typeof x==='object');return null};
+const composeBattlePrivateChat=(p,c,g)=>{if(!c)return null;return [...(normalizePrivateChatMessages(p)||[]),...(Array.isArray(g)?g:[]).filter(x=>x?.from==='Система').map(x=>({...x,from:'Система',isSystem:true}))]};module.exports={normalizePrivateChatMessages,composeBattlePrivateChat};
+
+//=================================================
+// FILE: /src/game/test-private-chat.cjs
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { normalizePrivateChatMessages, composeBattlePrivateChat } = require('./private-chat-state.cjs');
+test('valid chat arrays and API items are accepted', () => {
+  const messages=[{msgId:'m1'},{msgId:'m2'}];
+  assert.deepEqual(normalizePrivateChatMessages(messages),messages);
+  assert.deepEqual(normalizePrivateChatMessages({items:messages}),messages);
+});
+test('error objects, malformed payloads and non-message entries never reach spread', () => {
+  assert.equal(normalizePrivateChatMessages({status:403,error:'forbidden'}),null);
+  assert.equal(normalizePrivateChatMessages({items:{error:'forbidden'}}),null);
+  assert.deepEqual(normalizePrivateChatMessages([null,4,'bad',{msgId:'ok'}]),[{msgId:'ok'}]);
+});
+test('chat error cannot modify or gate ranked RPS state', () => {
+  const state={phase:'rps',ranked:{matchId:'m',economy:{status:'funded'}},network:{ranked:true}};
+  const chat=normalizePrivateChatMessages({status:403,error:'friendship_required'}) || [];
+  assert.deepEqual(chat,[]);
+  assert.equal(state.phase,'rps');
+  assert.equal(state.ranked.economy.status,'funded');
+});
+test('chat presentation remains optional and system messages remain visible', () => {
+  assert.equal(composeBattlePrivateChat({error:'403'},null,[{from:'Система'}]),null);
+  assert.deepEqual(composeBattlePrivateChat({error:'403'}, {}, [{from:'Система',text:'RPS'}, {from:'X',text:'secret'}]),[{from:'Система',text:'RPS',isSystem:true}]);
+});
+console.log('PASS optional chat isolation from battle renderer and RPS');
 
