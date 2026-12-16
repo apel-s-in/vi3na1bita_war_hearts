@@ -80,7 +80,10 @@ vi3na1bita_war_hearts/
 │   ├── game/
 │   │   ├── achievements.js
 │   │   ├── board.js
+│   │   ├── connection-recovery.js
 │   │   ├── fair-play.js
+│   │   ├── final-privacy.js
+│   │   ├── match-audit.js
 │   │   ├── match-persistence.js
 │   │   ├── network-combat.js
 │   │   ├── network-watchdog.js
@@ -112,7 +115,7 @@ vi3na1bita_war_hearts/
 ├── index.html
 └── styles.css
 
-Сгенерировано: 2026-12-16 11:03:25 UTC
+Сгенерировано: 2026-12-16 12:29:38 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -790,25 +793,28 @@ try {
     </section>
   </main>
 
-  <script type="module" src="./src/app.js?rev=20261216-rps-ui-1"></script>
+  <script type="module" src="./src/app.js?rev=20261216-wake-recovery-1"></script>
 </body>
 </html>
 
 //=================================================
 // FILE: /src/app.js
+import { canRevealFinalFleet } from './game/final-privacy.js';
+import { createConnectionRecovery } from './game/connection-recovery.js';
+import { createMatchAudit } from './game/match-audit.js';
 import { createEmptyBoard, createFleet, autoPlaceFleet, syncFleetToBoard, formatCellName, getShipCellsAt, isShipSunk, markSunkPerimeter } from './game/board.js';
 import { createInitialState } from './game/state.js';
 import { pickSmartTarget } from './game/targeting.js';
 import { applyRevealToBoard, createSalt, packBoardReveal, validateRevealLayout } from './game/fair-play.js';
 import { createMatchPersistence } from './game/match-persistence.js';
-import { WarHeartsSession } from './net/war-hearts-session.js';
-import { createNetworkCombat } from './game/network-combat.js?rev=20261216-rps-ui-1';
-import { createNetworkWatchdog } from './game/network-watchdog.js';
+import { WarHeartsSession } from './net/war-hearts-session.js?rev=20261216-wake-recovery-1';
+import { createNetworkCombat } from './game/network-combat.js?rev=20261216-wake-recovery-1';
+import { createNetworkWatchdog } from './game/network-watchdog.js?rev=20261216-wake-recovery-1';
 import { renderMenu } from './screens/menu.js';
 import { renderOpponentSelect } from './screens/opponent-select.js';
 import { renderField } from './screens/field.js';
 import { renderInviteWait } from './screens/invite-wait.js';
-import { renderBattle } from './screens/battle.js';
+import { renderBattle } from './screens/battle.js?rev=20261216-wake-recovery-1';
 const $ = id => document.getElementById(id);
 const GAME_ID = 'war_hearts';
 let hostBridgeId = '';
@@ -867,7 +873,10 @@ window.addEventListener('message', e => {
     if (!restoreMatchDraft()) render();
     return;
   }
+  if (d.type === 'GC_SCREEN_STATUS') {state.screenWakeStatus=String(d.payload?.status||'unknown');matchAudit.update();return;}
   if (d.type === 'GC_RESTORE_GAME') {
+    lastScreenActive=null;
+    connectionRecovery?.start();
     document.body.dataset.screen = state.screen || 'menu';
     $('app')?.removeAttribute('hidden');
     $('screen-root')?.removeAttribute('hidden');
@@ -895,6 +904,9 @@ let inviteTimer = 0;
 let matchPersistence = null;
 let networkCombat = null;
 let networkWatchdog = null;
+let connectionRecovery=null;
+const matchAudit=createMatchAudit({state,postToHost});
+let lastScreenActive=null;
 let sessionReady = Promise.resolve(false);
 let lanJoinPromise = null;
 const saveMatchDraftNow = () => matchPersistence?.saveMatchDraftNow();
@@ -1064,9 +1076,10 @@ const finishMatch = (result, message) => {
   clearTimeout(playerAutoTimer);
   clearTimeout(computerTimer);
   state.matchStats.finishedAt = Date.now();
-  revealFinalBoards();
+  if(canRevealFinalFleet(state)){revealFinalBoards();}
+  else {state.fairPlay.revealed=false;state.network.awaitingReveal=false;}
   addSystemMessage(message);
-  addSystemMessage('Расстановки раскрыты. Проверка правил завершена.');
+  if(canRevealFinalFleet(state))addSystemMessage('Бой завершён уничтожением флота.');
   if (state.soloRoom) { state.soloRoom = false; session.close().catch(() => {}); clearMatchDraft(); }
   if (state.opponent?.type === 'network') {
     networkCombat?.sendMatchFinished(result);
@@ -2103,6 +2116,17 @@ const render = () => {
   const root = $('screen-root');
   const subtitle = $('screen-subtitle');
   if (!root || !subtitle) return;
+  matchAudit.update();
+  const screenActive=['setup','rps','player','computer'].includes(state.phase)&&!state.restoredDraft;
+  if(screenActive!==lastScreenActive){lastScreenActive=screenActive;postToHost('GC_SCREEN_ACTIVE',{active:screenActive});}
+  document.getElementById('wh-connection-recovery')?.remove();
+  if(connectionRecovery&&state.connectionRecovery?.manual&&screenActive&&!document.hidden){
+    const panel=document.createElement('div');panel.id='wh-connection-recovery';
+    panel.style.cssText='position:fixed;inset:35% 12px auto;z-index:10000;padding:20px;border-radius:18px;background:#181a30f5;color:white;border:1px solid #9180cb;text-align:center';
+    const text=document.createElement('p');text.textContent='Связь пока не восстановилась. Попробовать ещё раз без выхода из боя?';
+    const button=document.createElement('button');button.className='wh-btn';button.type='button';button.textContent=state.connectionRecovery.busy?'Восстанавливаем…':'Восстановить соединение';button.disabled=state.connectionRecovery.busy;button.onclick=()=>void connectionRecovery.manual();
+    panel.append(text,button);document.body.append(panel);
+  }
   if (state.privateLaunchNotice) {
     subtitle.textContent = 'Состояние подключения';
     const panel = document.createElement('section');
@@ -2531,7 +2555,7 @@ const bind = () => {
     networkCombat?.onConnected(state.opponent.name);
     networkWatchdog?.touchPeer();
     addSystemMessage('Сетевое соединение установлено.');
-    const canStartPreparation = !['setup', 'rps', 'player', 'computer'].includes(state.phase);
+    const canStartPreparation = !['setup', 'rps', 'player', 'computer', 'finished'].includes(state.phase);
     if (canStartPreparation) {
       networkCombat?.startNetworkPreparation({
         initiator: session.room?.role !== 'guest'
@@ -2547,6 +2571,7 @@ const bind = () => {
   session.onDisconnect = () => {
     if (state.phase === 'finished' || (['settled','forfeited','disputed','aborted','refunded'].includes(state.ranked?.serverStatus) && ['paid','refunded','not_required'].includes(state.ranked?.economy?.status))) return;
     networkCombat?.onDisconnected();
+    connectionRecovery?.start();
     networkWatchdog?.warn('Соединение с соперником потеряно.', { hard: true });
     addSystemMessage('Соединение с соперником потеряно.');
     render();
@@ -2559,6 +2584,7 @@ const bind = () => {
     scheduleSaveMatchDraft();
   };
   session.onGameData = msg => {
+    if(msg?.payload?.matchId && msg.payload.matchId===state.matchStats?.matchId)connectionRecovery?.peer();
     networkWatchdog?.touchPeer();
     networkCombat?.handleGameData(msg);
   };
@@ -2581,6 +2607,7 @@ document.addEventListener('visibilitychange', () => {
   clearInterval(inviteTimer);
   inviteTimer = 0;
 });
+connectionRecovery=createConnectionRecovery({state,session,render});
 bind();
 render();
 sessionReady = waitForHostBridge()
@@ -3229,6 +3256,62 @@ export const markSunkPerimeter = (board, shipCells) => {
 };
 
 //=================================================
+// FILE: /src/game/connection-recovery.js
+import { createMessage } from './protocol.js';
+// Visible-page recovery only; no room creation, no economy mutations, no background fetch loops.
+export const createConnectionRecovery = ({state,session,render,now=()=>Date.now(),doc=document,win=window}) => {
+ const live=()=>state.opponent?.type==='network'&&['setup','rps','player','computer'].includes(state.phase)&&!state.restoredDraft;
+ const r=state.connectionRecovery={startedAt:0,attempts:0,manual:false,busy:false,lastPeerAt:now(),lastActionAt:0};
+ let nextAt=0,stopped=false,probing=false;
+ const probe=()=>{
+  if(session.bridge?.dataChannel?.readyState!=='open')return false;
+  try{return session.bridge.send(createMessage('PING',{matchId:state.matchStats?.matchId||'',phase:state.phase,probe:true}));}catch{return false;}
+ };
+ const start=()=>{
+  if(!live()||doc.hidden||stopped)return;
+  if(!probing){probing=true;r.startedAt=now();r.attempts=0;r.manual=false;nextAt=now()+3000;probe();}
+ };
+ const peer=()=>{
+  if(!live())return;
+  r.lastPeerAt=now();
+  if(session.bridge?.dataChannel?.readyState==='open'){
+   session.ready=true;session.bridge.connected=true;
+   const changed=!state.network.connected||r.manual||probing;
+   state.network.connected=true;
+   if(['error','waiting','offline'].includes(state.network.status)){
+    state.network.status='ready';state.network.text='Соединение восстановлено.';
+   }
+   session.bridge.finishTransportRecovery?.();
+   probing=false;r.startedAt=0;r.attempts=0;r.manual=false;
+   if(changed)render();
+  }
+ };
+ const attempt=async manual=>{
+  if(r.busy||!live()||doc.hidden||session.recovering)return;
+  if(manual&&now()-r.lastActionAt<10000)return;
+  r.busy=true;r.lastActionAt=now();r.attempts++;
+  try{await session.bridge?.recoverTransport?.({restart:session.bridge?.role==='guest'});probe();}
+  catch(e){r.lastError=String(e?.message||'recovery_failed').slice(0,80);}
+  finally{r.busy=false;if(live())render();}
+ };
+ const tick=()=>{
+  if(stopped||doc.hidden)return;
+  if(!live()){
+   const changed=r.manual;probing=false;r.manual=false;session.bridge?.finishTransportRecovery?.();if(changed)render();return;
+  }
+  if(!probing&&(!state.network.connected||now()-r.lastPeerAt>22000))start();
+  if(!probing)return;
+  if(now()>=nextAt&&r.attempts<3){nextAt=now()+(r.attempts===0?9000:15000);void attempt(false);}
+  if(!r.manual&&now()-r.startedAt>=25000&&r.attempts>=2){r.manual=true;render();}
+ };
+ const foreground=()=>{if(doc.hidden){probing=false;r.startedAt=0;r.attempts=0;r.manual=false;return;}start();tick();};
+ const timer=setInterval(tick,2000);
+ doc.addEventListener('visibilitychange',foreground);win.addEventListener('pageshow',foreground);win.addEventListener('online',foreground);
+ return {start,peer,tick,manual:()=>{start();return attempt(true);},
+ destroy(){stopped=true;clearInterval(timer);doc.removeEventListener('visibilitychange',foreground);win.removeEventListener('pageshow',foreground);win.removeEventListener('online',foreground);}};
+};
+
+//=================================================
 // FILE: /src/game/fair-play.js
 import { GAME_RULES, isInsideBoard } from './rules.js';
 
@@ -3478,6 +3561,50 @@ export const validateRevealLayout = reveal => {
     ships: ships.length,
     sizes
   };
+};
+
+//=================================================
+// FILE: /src/game/final-privacy.js
+const earlyReasons = new Set(['surrender','user_exit','disconnect','timeout','abort','aborted','forfeit','forfeited']);
+export const fleetDestroyed = board => {
+  const ships=(Array.isArray(board)?board:[]).flat().filter(c=>c?.ship);
+  return ships.length>0 && ships.every(c=>c.status==='hit');
+};
+export const canRevealFinalFleet = state => {
+  if(state.phase!=='finished')return false;
+  const ranked=state.ranked||{};
+  if(earlyReasons.has(ranked.endReason)||['forfeited','aborted','refunded'].includes(ranked.serverStatus))return false;
+  if(fleetDestroyed(state.myBoard)||fleetDestroyed(state.enemyBoard))return true;
+  // Enemy ships are not known until reveal. Unique confirmed hits suffice for full destruction.
+  const expected=(state.fleet||[]).reduce((n,s)=>n+Number(s.size||s.length||0),0);
+  const hits=new Set((state.networkShots?.mine||[]).filter(s=>['hit','sunk'].includes(s.result)).map(s=>`${s.x}:${s.y}`));
+  return expected>0 && hits.size>=expected;
+};
+
+//=================================================
+// FILE: /src/game/match-audit.js
+export const matchAuditSnapshot = state => ({
+  matchId:String(state.matchStats?.matchId||state.ranked?.matchId||'').slice(0,120),
+  phase:state.phase,result:state.result||'',endReason:state.ranked?.endReason||'',
+  serverStatus:state.ranked?.serverStatus||'',economyStatus:state.ranked?.economy?.status||'',
+  submitStatus:state.ranked?.submitStatus||'',
+  myLayoutOk:state.fairPlay?.myLayoutOk??null,enemyLayoutOk:state.fairPlay?.enemyLayoutOk??null,
+  enemyCommitOk:state.fairPlay?.enemyCommitOk??null,enemyTranscriptOk:state.fairPlay?.enemyTranscriptOk??null,
+  awaitingReveal:!!state.network?.awaitingReveal,turnOk:state.networkTurn?.ok!==false,
+  rejectedEvents:Math.min(100000,Number(state.networkTurn?.violations?.length)||0),
+  synchronizationWarnings:Math.min(100000,Number(state.networkTurn?.synchronizationWarnings?.length)||0),
+  lastSynchronizationWarning:String(state.networkTurn?.synchronizationWarnings?.at(-1)?.reason||'').slice(0,80),
+  lastViolation:String(state.networkTurn?.violations?.at(-1)?.code||state.networkTurn?.violations?.at(-1)?.reason||'').slice(0,80),
+  connected:!!state.network?.connected,recoveryAttempts:Number(state.connectionRecovery?.attempts)||0,
+  wakeLock:state.screenWakeStatus||'unknown',
+  playerShots:Number(state.matchStats?.playerShots)||0,opponentShots:Number(state.matchStats?.opponentShots)||0
+});
+export const createMatchAudit = ({state,postToHost}) => {
+ let last='',timer=0;
+ const flush=()=>{clearTimeout(timer);timer=0;const row=matchAuditSnapshot(state);if(!row.matchId)return;const text=JSON.stringify(row);if(text===last)return;last=text;postToHost('GC_MATCH_AUDIT',row);};
+ const update=()=>{if(!timer)timer=setTimeout(flush,250);};
+ window.addEventListener('pagehide',flush);
+ return {update,flush};
 };
 
 //=================================================
@@ -3803,6 +3930,7 @@ export const createMatchPersistence = ({
 
 //=================================================
 // FILE: /src/game/network-combat.js
+import { canRevealFinalFleet } from './final-privacy.js';
 import { MessageType } from './protocol.js';
 import { verifyShotResultsAgainstReveal } from './shot-verifier.js';
 import { canSendNetworkShot, clearOutgoingShotExpectation, createNetworkTurnState, recordIncomingShot, recordIncomingShotResult, recordOutgoingShot, recordTurnViolation, verifyIncomingShot, verifyIncomingShotResult } from './turn-guard.js';
@@ -4267,6 +4395,7 @@ export const createNetworkCombat = ({
     }
   };
   const sendBoardReveal = () => {
+    if(!canRevealFinalFleet(state)){state.network.awaitingReveal=false;return false;}
     if (state.network.myRevealSent) return false;
     const reveal = packBoardReveal(state.myBoard);
     const layoutCheck = validateRevealLayout(reveal);
@@ -4287,6 +4416,7 @@ export const createNetworkCombat = ({
     return true;
   };
   const receiveBoardReveal = async msg => {
+    if(!canRevealFinalFleet(state)){state.network.awaitingReveal=false;return;}
     const payload = msg.payload || {};
     const reveal = payload.reveal;
     state.fairPlay.enemyReveal = reveal;
@@ -4348,6 +4478,7 @@ export const createNetworkCombat = ({
   const receiveMatchFinished = msg => {
     const payload = msg.payload || {};
     const peerResult = payload.result || 'unknown';
+    if(payload.reason)state.ranked.endReason=String(payload.reason).slice(0,40);
     if (payload.reason === 'surrender') state.ranked.endReason = 'surrender';
     addSystemMessage(`Соперник сообщил финал матча: ${peerResult}.`);
     if (state.phase !== 'finished') {
@@ -4358,7 +4489,14 @@ export const createNetworkCombat = ({
       const myReveal = packBoardReveal(state.myBoard);
       const myCheck = validateRevealLayout(myReveal);
       state.fairPlay = { ...state.fairPlay, myReveal, myLayoutOk: myCheck.ok, revealed: !!state.fairPlay.enemyReveal, note: state.fairPlay.enemyReveal ? state.fairPlay.note : 'матч завершён, ожидается BOARD_REVEAL соперника' };
-      sendBoardReveal();
+      if(canRevealFinalFleet(state))sendBoardReveal();
+      else {
+        state.fairPlay.revealed=false;state.network.awaitingReveal=false;
+        if(state.network.ranked&&state.ranked.matchId){
+          // Settlement is server-authoritative and does not require exposing boards for surrender.
+          void waitForRankedSettlement({state,session}).then(()=>{render();saveMatchDraftNow();}).catch(()=>{});
+        }
+      }
       render();
       saveMatchDraftNow();
     }
@@ -4709,7 +4847,7 @@ export const createNetworkWatchdog = ({ state, session, render, addSystemMessage
     if (wd.warning && silence < wd.softTimeoutMs) clearWarning();
   };
   const tick = () => {
-    if (paused || document.hidden) return;
+    if (paused || document.hidden || (state.phase==='finished'&&!state.network?.awaitingReveal)) return;
     if (!state.network?.active) return;
     sendPingIfNeeded();
     checkPending();
@@ -5667,7 +5805,7 @@ export class WarHeartsSession {
     this.onStatus({ label: 'bridge...', online: false });
     try {
       const url = new URL('/Games/common/network-bridge.js', window.location.href);
-      url.searchParams.set('rev', '20261215-repair-1');
+      url.searchParams.set('rev', '20261216-wake-recovery-1');
       const mod = await import(url.href);
       const NetworkBridge = mod.NetworkBridge;
       this.bridge = new NetworkBridge({ gameId: this.gameId, playerId: this.player.id, displayName: this.player.name });
@@ -5974,6 +6112,7 @@ export class WarHeartsSession {
 
 //=================================================
 // FILE: /src/screens/battle.js
+import { canRevealFinalFleet } from '../game/final-privacy.js';
 import { renderBoard } from '../ui/board-view.js';
 import { renderChat } from '../ui/chat-view.js';
 import { renderNetworkIndicator } from '../ui/network-indicator.js';
@@ -5982,7 +6121,7 @@ export const renderBattle = (root, state, actions) => {
   const wrap = document.createElement('section');
   wrap.className = 'wh-grid-wrap';
 
-  if (state.opponent?.type === 'network' || state.network?.active) {
+  if (state.phase !== 'finished' && (state.opponent?.type === 'network' || state.network?.active)) {
     wrap.append(renderNetworkIndicator(state));
   }
   
@@ -5995,7 +6134,6 @@ export const renderBattle = (root, state, actions) => {
         <span>${state.result === 'win' ? 'Поле сохранено. Можно взять реванш.' : 'Поле сохранено. Можно сыграть ещё раз.'}</span>
       </div>
       ${renderStats(state)}
-      ${renderFairPlay(state)}
       <div class="wh-match-result-actions">
         <button class="wh-btn" type="button" data-act="rematch">РЕВАНШ</button>
         <button class="wh-btn secondary" type="button" data-act="menu">В главное меню</button>
@@ -6032,7 +6170,7 @@ export const renderBattle = (root, state, actions) => {
   enemy.append(renderBoard(state.enemyBoard, {
     mode: 'enemy',
     target: state.selectedTarget,
-    revealShips: state.phase === 'finished' || !!state.fairPlay?.revealed,
+    revealShips: canRevealFinalFleet(state),
     onCell: state.phase === 'player' ? actions.shootCell : null
   }));
 
@@ -6051,7 +6189,7 @@ export const renderBattle = (root, state, actions) => {
 
   const tools = document.createElement('div');
   tools.className = 'wh-card';
-  tools.append(renderChat(state.chat, actions.sendChat));
+  tools.append(renderChat(state.phase==='finished' ? (state.chat||[]).filter(m=>m.from!=='Система') : state.chat, actions.sendChat));
 
   wrap.append(enemy, mine, tools);
   root.append(wrap);
@@ -6065,77 +6203,6 @@ const renderFx = (state, lane) => {
   return el;
 };
 
-const renderFairPlay = state => {
-  const fp = state.fairPlay || {};
-  const shots = state.networkShots || {};
-  const turn = state.networkTurn || {};
-  const myOk = fp.myLayoutOk === true;
-  const enemyCommitBad = fp.enemyCommitOk === false;
-  const enemyLayoutBad = fp.enemyLayoutOk === false;
-  const transcriptBad = fp.enemyTranscriptOk === false || shots.enemyTranscriptOk === false;
-  const turnBad = turn.ok === false;
-  const enemyOk = fp.enemyLayoutOk === true && fp.enemyCommitOk === true && !transcriptBad;
-  const transcriptOk = fp.enemyTranscriptOk === true || shots.enemyTranscriptOk === true;
-
-  const ranked = state.ranked || {};
-  const rankedBad =
-    ranked.serverStatus === 'disputed' ||
-    ranked.submitStatus === 'failed';
-  const rankedOk = [
-    'settled',
-    'forfeited'
-  ].includes(ranked.serverStatus);
-  const economy = ranked.economy || {};
-  const economyOk = [
-    'paid',
-    'refunded',
-    'not_required'
-  ].includes(economy.status);
-
-  return `
-    <div class="wh-fairplay">
-      <div class="${myOk ? 'is-ok' : 'is-warn'}">
-        <span>Твоя доска</span>
-        <b>${myOk ? 'правила OK' : 'проверка'}</b>
-      </div>
-      <div class="${enemyOk ? 'is-ok' : enemyCommitBad || enemyLayoutBad ? 'is-bad' : 'is-warn'}">
-        <span>Доска соперника</span>
-        <b>${enemyOk ? 'честность OK' : enemyCommitBad ? 'commit ошибка' : enemyLayoutBad ? 'правила нарушены' : 'ожидает reveal'}</b>
-      </div>
-      <div class="${transcriptOk ? 'is-ok' : transcriptBad ? 'is-bad' : 'is-warn'}">
-        <span>История выстрелов</span>
-        <b>${transcriptOk ? 'выстрелы OK' : transcriptBad ? 'есть расхождения' : 'проверка'}</b>
-      </div>
-      <div class="${turnBad ? 'is-bad' : 'is-ok'}">
-        <span>Очередность ходов</span>
-        <b>${turnBad ? 'нарушена' : 'порядок OK'}</b>
-      </div>
-      ${state.network?.ranked ? `
-        <div class="${rankedOk ? 'is-ok' : rankedBad ? 'is-bad' : 'is-warn'}">
-          <span>Ranked V2</span>
-          <b>${rankedOk
-            ? 'server settled'
-            : rankedBad
-              ? 'server rejected'
-              : ranked.submitStatus === 'submitted'
-                ? 'ждём соперника'
-                : 'подготовка'}</b>
-        </div>
-        <div class="${economyOk ? 'is-ok' : economy.status === 'paying' || economy.status === 'refunding' ? 'is-warn' : 'is-warn'}">
-          <span>Escrow · ${Number(economy.stakeEach || 100)} ♦</span>
-          <b>${economy.status || 'locking'}</b>
-        </div>
-      ` : ''}
-      ${(turn.synchronizationWarnings || []).length ? `<p>Отклонено сетевых событий (не число пропущенных ходов): ${turn.synchronizationWarnings.length}. Последнее: ${String(turn.synchronizationWarnings.at(-1)?.reason || '').replace(/[^a-z_]/g, '')}</p>` : ''}
-      <p>${turnBad
-        ? `Turn guard: ${turn.note || 'есть нарушение очередности.'}`
-        : ranked.error ||
-          fp.note ||
-          shots.note ||
-          'После финала обе расстановки и результаты выстрелов сверяются.'}</p>
-    </div>
-  `;
-};
 const renderStats = state => {
   const s = state.matchStats || {};
   const started = s.startedAt || Date.now();
