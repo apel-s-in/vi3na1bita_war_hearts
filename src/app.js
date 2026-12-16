@@ -123,6 +123,22 @@ const restoreMatchDraft = () => {
 const clearMatchDraft = () => matchPersistence?.clearMatchDraft();
 let launchCancelled = false;
 const isLaunchCancelled = () => launchCancelled;
+let privateLaunchTimer = 0;
+const armPrivateLaunchDeadline = () => {
+  clearTimeout(privateLaunchTimer);
+  privateLaunchTimer = setTimeout(() => {
+    if (!state.privateLaunchAwaitingField) return;
+    state.privateLaunchNotice = 'Подключение пока не завершено. Можно подождать или свернуть игру. Сессия не завершается автоматически.';
+    render();
+  }, 25000);
+};
+const finishPrivateLaunchScreen = () => {
+  clearTimeout(privateLaunchTimer);
+  privateLaunchTimer = 0;
+  state.privateLaunchAwaitingField = false;
+  state.privateLaunchNotice = '';
+};
+
 const markLaunchCancelled = () => {
   launchCancelled = true;
 };
@@ -1289,6 +1305,32 @@ const render = () => {
   const root = $('screen-root');
   const subtitle = $('screen-subtitle');
   if (!root || !subtitle) return;
+  if (state.privateLaunchNotice) {
+    subtitle.textContent = 'Состояние подключения';
+    const panel = document.createElement('section');
+    panel.className = 'wh-card';
+    panel.setAttribute('role', 'status');
+    const text = document.createElement('p');
+    text.textContent = state.privateLaunchNotice;
+    const wait = document.createElement('button');
+    wait.type = 'button'; wait.className = 'wh-btn'; wait.textContent = 'Подождать ещё';
+    wait.onclick = () => {
+      state.privateLaunchNotice = '';
+      armPrivateLaunchDeadline();
+      render();
+    };
+    panel.append(text, wait);
+    if (window.parent !== window) {
+      const collapse = document.createElement('button');
+      collapse.type = 'button'; collapse.className = 'wh-btn secondary'; collapse.textContent = 'Свернуть';
+      collapse.onclick = () => postToHost('GC_COLLAPSE_GAME');
+      panel.append(collapse);
+    }
+    root.replaceChildren(panel);
+    postToHost('GC_GAME_VISIBLE');
+    return;
+  }
+
   if (!state.network.connected && !isLaunchCancelled() &&
       (new URLSearchParams(location.search).has('privateInvite') || state.privateLaunchPending)) {
     subtitle.textContent = 'Подключение к сопернику';
@@ -1400,7 +1442,11 @@ const render = () => {
     renderField(root, state, actions);
     requestAnimationFrame(() => {
       if (state.screen === 'field' && state.phase === 'setup' &&
-          (state.opponent?.type !== 'network' || state.network.connected)) postToHost('GC_GAME_VISIBLE');
+          (state.opponent?.type !== 'network' || state.network.connected) &&
+          root.querySelector('.wh-field-editor')) {
+        finishPrivateLaunchScreen();
+        postToHost('GC_GAME_VISIBLE');
+      }
     });
     return;
   }
@@ -1652,7 +1698,8 @@ const bind = () => {
     // Establish live room ownership before asynchronous host snapshots arrive.
     state.network.sessionRoomId = info?.roomId || '';
     state.restoredDraft = false;
-    if (info?.role === 'guest') {
+    if (info?.role === 'guest' && !session.ready &&
+        session.bridge?.dataChannel?.readyState !== 'open') {
       markNetworkPeerHint('Хост комнаты');
       state.network.text = 'Комната найдена. Устанавливаем P2P-соединение...';
       state.network.status = 'waiting';
@@ -1662,6 +1709,7 @@ const bind = () => {
     }
   };
   session.onConnect = peer => {
+    state.privateLaunchNotice = '';
     const ranked = true;
     const localOnly = !!(
       session.room?.localOnly ??
@@ -1690,6 +1738,10 @@ const bind = () => {
       networkCombat?.startNetworkPreparation({
         initiator: session.room?.role !== 'guest'
       });
+      return;
+    }
+    if (state.phase === 'setup') {
+      setScreen('field');
       return;
     }
     render();
@@ -1766,6 +1818,9 @@ sessionReady = waitForHostBridge()
     const privateInviteId = params.get('privateInvite');
     if (privateInviteId && !isLaunchCancelled()) {
       state.privateLaunchPending = true;
+      state.privateLaunchAwaitingField = true;
+      state.privateLaunchNotice = '';
+      armPrivateLaunchDeadline();
       render();
       stripLaunchParams();
       try {
@@ -1775,14 +1830,31 @@ sessionReady = waitForHostBridge()
           if(!await showRecoveryDialog('Эта игра уже открыта в другой вкладке или на другом устройстве. Восстановить здесь? Старое окно потеряет управление игрой.',true,'Восстановить здесь')) throw error;
           await session.connectPrivateInvite(privateInviteId,{resume:true});
         }
-        state.network.active = true; state.network.ranked = true; state.network.status = 'connecting';
-        state.network.text = session.bridge.role==='host'?'Вы создали комнату. Ожидаем подключения друга…':'Комната найдена. Соединяемся с отправителем…';
-        state.network.lastEventAt = Date.now();
-        state.invite={id:privateInviteId,roomId:session.bridge.roomId,expiresAt:Date.now()+120000};
-        state.screen='invite';
-        await session.bridge._req('game_draft',{write:true,roomId:session.bridge.roomId,draft:{kind:'invitation',gameId:GAME_ID,invite:state.invite,transport:session.getTransportSnapshot(),savedAt:Date.now()}});
+        state.network.active = true;
+        state.network.ranked = true;
+        // onConnect can fire before connectPrivateInvite resolves. Never roll it back.
+        if (!session.ready && !state.network.connected &&
+            !['setup', 'rps', 'player', 'computer', 'finished'].includes(state.phase)) {
+          state.network.status = 'connecting';
+          state.network.text = session.bridge.role === 'host'
+            ? 'Комната создана. Ожидаем подключения друга…'
+            : 'Комната найдена. Соединяемся с отправителем…';
+          state.network.lastEventAt = Date.now();
+          state.invite = {id:privateInviteId,roomId:session.bridge.roomId,expiresAt:Date.now()+120000};
+          state.screen = 'invite';
+          await session.bridge._req('game_draft', {write:true,roomId:session.bridge.roomId,
+            draft:{kind:'invitation',gameId:GAME_ID,invite:state.invite,
+              transport:session.getTransportSnapshot(),savedAt:Date.now()}});
+        }
         render();
-      } catch (error) { toast(`Не удалось подключиться к приглашению: ${error.message}`); }
+      } catch (error) {
+        clearTimeout(privateLaunchTimer);
+        const message = `Не удалось завершить запуск приглашения: ${error.message}`;
+        if (!state.network.connected || !['setup','rps','player','computer'].includes(state.phase)) {
+          state.privateLaunchNotice = message;
+        }
+        toast(message);
+      }
       finally { state.privateLaunchPending = false; render(); }
     }
     const inviteFriendId = params.get('inviteFriend');
