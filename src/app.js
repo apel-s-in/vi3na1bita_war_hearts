@@ -5,9 +5,9 @@ import { createEmptyBoard, createFleet, autoPlaceFleet, syncFleetToBoard, format
 import { createInitialState } from './game/state.js';
 import { pickSmartTarget } from './game/targeting.js';
 import { applyRevealToBoard, createSalt, packBoardReveal, validateRevealLayout } from './game/fair-play.js';
-import { createMatchPersistence } from './game/match-persistence.js';
-import { WarHeartsSession } from './net/war-hearts-session.js?rev=20261216-wake-recovery-1';
-import { createNetworkCombat } from './game/network-combat.js?rev=20261216-wake-recovery-1';
+import { createMatchPersistence } from './game/match-persistence.js?rev=20261216-session-27';
+import { WarHeartsSession } from './net/war-hearts-session.js?rev=20261216-session-27';
+import { createNetworkCombat } from './game/network-combat.js?rev=20261216-session-27';
 import { createNetworkWatchdog } from './game/network-watchdog.js?rev=20261216-wake-recovery-1';
 import { renderMenu } from './screens/menu.js';
 import { renderOpponentSelect } from './screens/opponent-select.js';
@@ -16,6 +16,8 @@ import { renderInviteWait } from './screens/invite-wait.js';
 import { renderBattle } from './screens/battle.js?rev=20261216-wake-recovery-1';
 const $ = id => document.getElementById(id);
 const GAME_ID = 'war_hearts';
+const launchIntent = new URLSearchParams(window.location.search);
+const hasFreshLaunch = ['privateInvite','join','inviteFriend'].some(key => launchIntent.has(key));
 let hostBridgeId = '';
 const postToHost = (type, payload = {}) => {
   if (window.parent === window) return false;
@@ -98,7 +100,7 @@ const waitForHostBridge = async (timeoutMs = 5000) => {
   return !!hostBridgeId;
 };
 const session = new WarHeartsSession({ gameId: GAME_ID, player: state.player });
-let privateChat = null;
+let privateChat = [];
 let privateChatLoadTimer = 0;
 let privateChatFriendId = '';
 let privateChatCore = null;
@@ -106,7 +108,7 @@ let privateChatMountPromise = null;
 let privateChatLastAt = 0;
 let privateChatLoading = false;
 const isFriendOpponent = () => state.opponent?.type === 'network' && !!state.friendIdentity?.friendId && state.friendIdentity.friendId !== state.snapshot?.friend?.friendId;
-const stopPrivateGameChat = () => { clearInterval(privateChatLoadTimer); privateChatLoadTimer = 0; privateChat = null; privateChatCore = null; privateChatFriendId = ''; privateChatLastAt = 0; privateChatLoading = false; window.__warHeartsPrivateChat = null; session.sendCanonicalChat = null; };
+const stopPrivateGameChat = () => { clearInterval(privateChatLoadTimer); privateChatLoadTimer = 0; privateChat = []; privateChatCore = null; privateChatFriendId = ''; privateChatLastAt = 0; privateChatLoading = false; window.__warHeartsPrivateChat = null; session.sendCanonicalChat = null; };
 const requestFriendsRpc = (method, args = []) => new Promise((resolve, reject) => {
   const requestId = `game_rpc_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
   const timeout = setTimeout(() => { pendingGameChat.delete(requestId); reject(new Error('friends_rpc_timeout')); }, 20000);
@@ -115,7 +117,7 @@ const requestFriendsRpc = (method, args = []) => new Promise((resolve, reject) =
 });
 const attachPrivateGameChat = async () => {
   const peerId = String(state.opponent?.friendId || state.opponent?.id || '').trim();
-  if (!peerId || !state.opponent?.isFriend) return false;
+  if (!peerId || !state.opponent?.isFriend || peerId === state.snapshot?.friend?.friendId) return false;
   if (privateChatFriendId === peerId && privateChatCore) return true;
   stopPrivateGameChat(); privateChatFriendId = peerId;
   const request = requestFriendsRpc;
@@ -124,11 +126,11 @@ const attachPrivateGameChat = async () => {
     const response = await request('getChatMessages',[{friendId:peerId,after:0}]);
     const initialMessages = Array.isArray(response) ? response : Array.isArray(response?.items) ? response.items : null;
     if (!initialMessages) throw new Error('friends_chat_response_invalid');
-    privateChat = initialMessages;
+    privateChat = initialMessages.filter(message => message && typeof message === 'object');
     privateChatLastAt = privateChat.reduce((at,m)=>Math.max(at,Number(m.createdAt||0),Number(m.updatedAt||0)),0);
     window.__warHeartsPrivateChat = { friendId: peerId, pushIncomingChat: push => { if (!privateChatCore) return false; void refreshPrivateGameChat(); return true; } };
     session.sendCanonicalChat = text => { void privateChatCore.sendChatMessage({toFriendId:peerId,text:String(text||'').slice(0,1000),clientMsgId:`wh_${Date.now()}_${Math.random().toString(36).slice(2,8)}`}).then(()=>refreshPrivateGameChat()).catch(error=>toast(`Сообщение не отправлено: ${error.message}`)); };
-    await refreshPrivateGameChat();
+    render();
     if (privateChatCore && privateChatFriendId === peerId) privateChatLoadTimer = setInterval(()=>void refreshPrivateGameChat(),15000);
     return true;
   } catch(error) {
@@ -177,6 +179,7 @@ let lanJoinPromise = null;
 const saveMatchDraftNow = () => matchPersistence?.saveMatchDraftNow();
 const scheduleSaveMatchDraft = () => matchPersistence?.scheduleSaveMatchDraft();
 const restoreMatchDraft = () => {
+  if (hasFreshLaunch || !state.cloudDraftLoaded) return false;
   const restored = matchPersistence?.restoreMatchDraft() || false;
   if (restored && state.network?.ranked && state.ranked?.matchId) {
     const restoredRanked = state.ranked;
@@ -606,17 +609,23 @@ matchPersistence = createMatchPersistence({
   render: () => render(),
   openTurnDuel: () => openTurnDuel(),
   saveCloudDraft: draft => {
-    if (!session.bridge?.roomId) return;
-    state.pendingCloudDraft = draft;
+    const roomId = session.bridge?.roomId;
+    if (!roomId || (draft?.transport?.roomId && draft.transport.roomId !== roomId)) return;
+    state.pendingCloudDraft = {draft,roomId};
     if (state.cloudDraftTimer || state.cloudDraftSaving) return;
-    state.cloudDraftTimer = setTimeout(async () => {
-      state.cloudDraftTimer = 0; state.cloudDraftSaving = true;
-      const data = state.pendingCloudDraft;
-      const roomId = session.bridge.roomId;
-      try { await session.bridge._req('game_draft',{write:true,draft:data,roomId}); }
+    const flush = async () => {
+      state.cloudDraftTimer = 0;
+      const pending = state.pendingCloudDraft; state.pendingCloudDraft = null;
+      if (!pending || session.bridge?.roomId !== pending.roomId) return;
+      state.cloudDraftSaving = true;
+      try { await session.bridge._req('game_draft',{write:true,draft:pending.draft,roomId:pending.roomId}); }
       catch(error) { console.warn('[GameDraft]',error.message); }
-      finally { state.cloudDraftSaving = false; }
-    }, 5000);
+      finally {
+        state.cloudDraftSaving = false;
+        if (state.pendingCloudDraft && session.bridge?.roomId === state.pendingCloudDraft.roomId) state.cloudDraftTimer = setTimeout(flush,5000);
+      }
+    };
+    state.cloudDraftTimer = setTimeout(flush,5000);
   },
   getTransport: () => session.getTransportSnapshot(),
   onDiscardFinalized: draft => {
@@ -1444,12 +1453,15 @@ const render = () => {
         state.ranked.settlement = match.settlement || state.ranked.settlement;
         if (['settled','forfeited','disputed','aborted','refunded'].includes(match.status)) {
           if (['paid','refunded','not_required'].includes(match.economy?.status)) {
-            state.phase = 'finished'; saveMatchDraftNow(); render(); return;
+            state.phase = 'finished'; state.restoredDraft = false; saveMatchDraftNow(); render(); return;
           }
           throw new Error('Расчёт матча ещё не завершён');
         }
         await session.resumeSavedRoom(state.savedTransport);
         state.restoredDraft = false;
+        if (state.phase === 'rps' && !state.ranked?.firstPlayerId) {
+          state.phase = 'setup'; state.screen = 'field'; state.network.myReady = false; state.network.peerReady = false; state.network.myCommitSent = false; state.network.peerCommitReceived = false; state.network.rpsStarted = false; state.networkRps.active = false;
+        }
         state.network.text = 'Восстанавливаем соединение с соперником…';
         networkWatchdog?.resume?.();
       } catch (error) { toast(error.message); }
@@ -1786,7 +1798,7 @@ const bind = () => {
     );
 
     const launch = new URL(window.location.href);
-    const friendId = launch.searchParams.get('inviteFriendId') || '';
+    const friendId = session.privatePeerPlayerId || launch.searchParams.get('inviteFriendId') || (state.opponent?.isFriend ? state.opponent.friendId : '') || '';
     const friendName = launch.searchParams.get('inviteFriendName') || '';
     state.opponent = {
       id: friendId || peer?.id || 'network-peer',
@@ -1877,7 +1889,7 @@ sessionReady = waitForHostBridge()
         state.invite=stored.draft.invite; state.savedTransport=stored.draft.transport;
         state.restoredDraft=true; state.network.active=true;state.network.ranked=true;state.screen='invite'; render();
       }
-      if (stored?.draft && !new URLSearchParams(window.location.search).has('inviteFriend') && !new URLSearchParams(window.location.search).has('join') && !new URLSearchParams(window.location.search).has('privateInvite')) {
+      if (stored?.draft && stored.draft.transport?.roomId === stored.roomId && !new URLSearchParams(window.location.search).has('inviteFriend') && !new URLSearchParams(window.location.search).has('join') && !new URLSearchParams(window.location.search).has('privateInvite')) {
         state.snapshot = {...state.snapshot,gameData:{...(state.snapshot?.gameData || {}),war_hearts_matchDraft:stored.draft}};
         state.cloudDraftLoaded = true;
         restoreMatchDraft();
@@ -1912,7 +1924,7 @@ sessionReady = waitForHostBridge()
         state.network.active = true;
         state.network.ranked = true;
         if (privateInviteFriendId) state.opponent = { id: privateInviteFriendId, friendId: privateInviteFriendId, isFriend: true, name: privateInviteFriendName || 'Друг', type: 'network' };
-        else if (state.snapshot?.friend?.friendId) state.opponent = { id: state.snapshot.friend.friendId, friendId: state.snapshot.friend.friendId, isFriend: true, name: state.snapshot.friend.displayName || 'Друг', type: 'network' };
+        else if (session.privatePeerPlayerId) state.opponent = { id: session.privatePeerPlayerId, friendId: session.privatePeerPlayerId, isFriend: true, name: state.opponent?.name || 'Друг', type: 'network' };
         if (state.opponent?.isFriend) void attachPrivateGameChat();
         // onConnect can fire before connectPrivateInvite resolves. Never roll it back.
         if (!session.ready && !state.network.connected &&

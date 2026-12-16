@@ -200,7 +200,8 @@ export const createMatchPersistence = ({
   };
 
   const restoreMatchDraft = () => {
-    if (draftRestored || suspended) return false;
+    if (draftRestored || suspended || !state.cloudDraftLoaded) return false;
+    if (['privateInvite','join','inviteFriend'].some(key => new URLSearchParams(window.location.search).has(key))) return false;
 
     // Snapshot delivery must never replace a running transport or a new match.
     if (state.network?.connected || state.network?.sessionRoomId) { draftRestored = true; return false; }

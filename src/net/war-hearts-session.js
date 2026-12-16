@@ -20,7 +20,7 @@ export class WarHeartsSession {
     this.onStatus({ label: 'bridge...', online: false });
     try {
       const url = new URL('/Games/common/network-bridge.js', window.location.href);
-      url.searchParams.set('rev', '20261216-wake-recovery-1');
+      url.searchParams.set('rev', '20261216-session-27');
       const mod = await import(url.href);
       const NetworkBridge = mod.NetworkBridge;
       this.bridge = new NetworkBridge({ gameId: this.gameId, playerId: this.player.id, displayName: this.player.name });
@@ -139,6 +139,7 @@ export class WarHeartsSession {
     const rtcConfig = this.bridge._loadRtcConfig?.().catch(() => null);
     const room = await this.bridge._req('game_invite_connect_v2', { inviteId, instanceId, resume });
     await rtcConfig;
+    this.privatePeerPlayerId = String(room?.peerPlayerId || '');
     if (!room?.roomId || !room?.roomSecret) throw new Error('private_invite_connect_failed');
     if (room.role === 'host') { Object.assign(this.bridge,{roomId:room.roomId,roomSecret:room.roomSecret,peerId:room.hostPeerId,remotePeerId:room.guestPeerId}); await this.bridge.connectAsHost({createJoinToken:false,ranked:true}); }
     else await this.bridge.connectAsGuest({ roomId: room.roomId, roomSecret: room.roomSecret, ranked: true });
@@ -300,7 +301,8 @@ export class WarHeartsSession {
     }
     const b = this.bridge;
     if (!b) throw new Error('network_bridge_unavailable');
-    if (b.connected) return true;
+    if (b.connected && b.roomId === saved.roomId) return true;
+    this.resumeGameRequests();
     // Server validates the original peer identity and room before creating transport.
     await b._req('game_resume', {roomId:saved.roomId});
     const checked = await b._req('signal_poll', { roomId:saved.roomId, roomSecret:saved.roomSecret, peerId:saved.peerId });

@@ -39,6 +39,13 @@ export const createNetworkCombat = ({
   requestHostAuth
 }) => {
   let shotSeq = 0;
+  const earlyPreparation = new Map();
+  const drainPreparation = () => {
+    const matchId = state.ranked?.matchId;
+    if (!matchId) return;
+    const rows = [...earlyPreparation.values()]; earlyPreparation.clear();
+    for (const row of rows) if (row.message.payload?.matchId === matchId && Date.now() - row.at < 30000) handleGameData(row.message);
+  };
   let readyRetryTimer = 0;
   let echoedReadyForMatch = "";
   const setNetworkStatus = (text, status = 'info') => {
@@ -82,6 +89,7 @@ export const createNetworkCombat = ({
     }
     clearTimers?.();
     resetNetworkRound();
+    earlyPreparation.clear();
     state.network.ranked = true;
     state.network.matchMode = 'ranked';
     resetMatchStats();
@@ -130,6 +138,7 @@ export const createNetworkCombat = ({
     if (state.network.ranked === true) {
       try {
         await prepareRankedMatch({ state, session });
+        drainPreparation();
       } catch (error) {
         setNetworkStatus(`Не удалось подготовить Ranked V2: ${error.message}`, 'error');
         addSystemMessage('Сервер не выдал matchId. Рейтинговый бой не начат.');
@@ -176,6 +185,7 @@ export const createNetworkCombat = ({
   const maybeStartRps = () => {
     if (state.network.rpsStarted || state.networkRps.active || state.phase === 'rps') return;
     if (!state.network.myReady || !state.network.peerReady) return;
+    if (!state.ranked?.matchId || state.ranked.matchId !== state.matchStats?.matchId) return;
     if (!state.network.myCommitSent || !state.network.peerCommitReceived) return;
     clearTimeout(readyRetryTimer);
     readyRetryTimer = 0;
@@ -690,6 +700,14 @@ export const createNetworkCombat = ({
   };
   const handleGameData = msg => {
     if (!msg?.type) return;
+    if ([MessageType.READY, MessageType.BOARD_COMMIT].includes(msg.type) && !state.ranked?.matchId && state.phase === 'setup') {
+      const id = String(msg.payload?.matchId || '');
+      if (id.length > 120 || !/^ranked_[a-zA-Z0-9_]+$/.test(id)) return;
+      const key = `${id}:${msg.type}`;
+      if (earlyPreparation.size >= 8 && !earlyPreparation.has(key)) earlyPreparation.delete(earlyPreparation.keys().next().value);
+      earlyPreparation.set(key, { message: msg, at: Date.now() });
+      return;
+    }
     if (MATCH_SCOPED_TYPES.has(msg.type)) {
       const expectedMatchId = String(state.matchStats?.matchId || '');
       const actualMatchId = String(msg.payload?.matchId || '');
