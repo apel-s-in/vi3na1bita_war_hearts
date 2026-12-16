@@ -112,7 +112,7 @@ vi3na1bita_war_hearts/
 ├── index.html
 └── styles.css
 
-Сгенерировано: 2026-12-16 10:25:09 UTC
+Сгенерировано: 2026-12-16 11:00:39 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -761,7 +761,7 @@ try {
   <meta name="theme-color" content="#07091a">
   <title>Война Сердец</title>
   <meta name="description" content="P2P-дуэль Война Сердец в Game Center Витрина Разбита">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?rev=20261216-rps-ui-1">
 </head>
 <body data-screen="menu">
   <main class="wh-app" id="app">
@@ -790,7 +790,7 @@ try {
     </section>
   </main>
 
-  <script type="module" src="./src/app.js?rev=20261216-private-launch-race-1"></script>
+  <script type="module" src="./src/app.js?rev=20261216-rps-ui-1"></script>
 </body>
 </html>
 
@@ -802,7 +802,7 @@ import { pickSmartTarget } from './game/targeting.js';
 import { applyRevealToBoard, createSalt, packBoardReveal, validateRevealLayout } from './game/fair-play.js';
 import { createMatchPersistence } from './game/match-persistence.js';
 import { WarHeartsSession } from './net/war-hearts-session.js';
-import { createNetworkCombat } from './game/network-combat.js';
+import { createNetworkCombat } from './game/network-combat.js?rev=20261216-rps-ui-1';
 import { createNetworkWatchdog } from './game/network-watchdog.js';
 import { renderMenu } from './screens/menu.js';
 import { renderOpponentSelect } from './screens/opponent-select.js';
@@ -2856,6 +2856,25 @@ input,textarea{-webkit-user-select:auto;user-select:auto}
 /* Larger rival text; no panel, border or author label. */
 .wh-peer-chat-fx{font-size:clamp(22px,6vw,34px)}
 
+/* Interaction polish: animations do not delay network or turn application. */
+.wh-btn:not(:disabled),.wh-icon-btn:not(:disabled),.wh-rps-choice:not(:disabled){touch-action:manipulation;transition:transform .12s ease,filter .12s ease,opacity .12s ease;}
+.wh-btn:not(:disabled):active,.wh-icon-btn:not(:disabled):active,.wh-rps-choice:not(:disabled):active{transform:scale(.95);filter:brightness(.8);}
+.wh-rps-choice:disabled{opacity:.3;filter:grayscale(1);}
+.wh-rps-choice.is-selected:disabled{opacity:1;filter:none;border-color:#8ff0bf;box-shadow:0 0 0 2px #8ff0bf66,0 0 24px #4cba882b;transform:translateY(-4px);}
+.wh-rps-outcome{position:fixed;inset:0;z-index:10050;display:grid;place-items:center;padding:16px;pointer-events:none;box-sizing:border-box;}
+.wh-rps-outcome-card{width:min(100%,420px);box-sizing:border-box;border-radius:24px;border:1px solid #a99aff;background:#14162af5;padding:24px 18px;box-shadow:0 20px 90px #000b;text-align:center;animation:wh-rps-arrive .3s ease both;}
+.wh-rps-outcome-card h2{font-size:clamp(22px,6vw,30px);margin:20px 0 8px;color:#e8e4ff;}
+.wh-rps-outcome-card p{color:#b7bbd5;margin:0;}
+.wh-rps-outcome-card.is-win{border-color:#8ff0bf;}.wh-rps-outcome-card.is-win h2{color:#8ff0bf;}
+.wh-rps-versus{display:grid;grid-template-columns:1fr auto 1fr;gap:14px;align-items:center;}
+.wh-rps-versus div{display:grid;gap:10px;min-width:0;}.wh-rps-versus small{color:#c9c7dd;font-weight:800;}
+.wh-rps-versus span{font-size:clamp(48px,15vw,76px);line-height:1.2;}.wh-rps-versus em{color:#a9a2c3;font-weight:900;font-style:normal;}
+.wh-rps-versus b{font-size:14px;color:white;}
+.wh-modal-box .wh-modal-actions{display:flex;flex-direction:column;gap:10px;}
+.wh-modal-box .wh-modal-actions>.wh-btn{width:100%;min-width:0;box-sizing:border-box;white-space:normal;}
+@keyframes wh-rps-arrive{from{opacity:0;transform:translateY(26px) scale(.92)}to{opacity:1;transform:translateY(0) scale(1)}}
+@media(prefers-reduced-motion:reduce){.wh-rps-outcome-card{animation:none}.wh-btn,.wh-icon-btn,.wh-rps-choice{transition:none!important}}
+
 //=================================================
 // FILE: /.github/workflows/validate.yml
 name: Validate War Hearts
@@ -3993,6 +4012,18 @@ export const createNetworkCombat = ({
     render();
     scheduleSaveMatchDraft();
   };
+  const showRpsOutcome = ({ ranked, choice, draw = false }) => {
+    document.querySelectorAll('.wh-rps-outcome').forEach(el=>el.remove());
+    const panel=document.createElement('section');
+    panel.className='wh-rps-outcome';panel.setAttribute('role','status');panel.setAttribute('aria-live','polite');
+    const mine=ranked.firstPlayerId===ranked.playerId;
+    const own=draw?choice:ranked.rps?.choices?.[ranked.playerId];
+    const peer=draw?choice:ranked.rps?.choices?.[ranked.peerPlayerId];
+    const card=(label,id)=>{const item=RPS_CHOICES.find(c=>c.id===id);return `<div><small>${label}</small><span>${item?.icon||'?'}</span><b>${escapeHtml(item?.label||'Знак не получен')}</b></div>`;};
+    panel.innerHTML=`<div class="wh-rps-outcome-card ${draw?'is-draw':mine?'is-win':'is-peer'}"><div class="wh-rps-versus">${card('Вы',own)}<em>VS</em>${card('Соперник',peer)}</div><h2>${draw?'Ничья':mine?'Ваш первый ход':'Первым ходит соперник'}</h2><p>${draw?'Ещё раунд — выберите новый знак':'Розыгрыш завершён'}</p></div>`;
+    document.body.append(panel);
+    setTimeout(()=>panel.remove(),draw?1600:2200);
+  };
   const openNetworkRpsModal = () => {
     clearModal('.wh-rps-modal-overlay');
     state.networkRps.active = true;
@@ -4031,14 +4062,17 @@ export const createNetworkCombat = ({
     document.body.appendChild(overlay);
     overlay.querySelectorAll('[data-choice]').forEach(button => {
       button.addEventListener('click', async () => {
+        if(button.disabled || !overlay.isConnected || state.phase!=='rps')return;
         const choice = button.dataset.choice;
         const text = overlay.querySelector('#wh-net-rps-text');
         state.networkRps.myChoice = choice;
         overlay.querySelectorAll('[data-choice]').forEach(item => {
           item.disabled = true;
+          item.classList.toggle('is-selected', item.dataset.choice===choice);
+          item.setAttribute('aria-pressed',String(item.dataset.choice===choice));
         });
         if (text) {
-          text.textContent = `Вы выбрали: ${getChoiceLabel(choice)}. ` + 'Commit отправляется серверу...';
+          text.textContent = `Вы выбрали: ${getChoiceLabel(choice)}. ` + 'Ожидаем выбор соперника…';
         }
         setNetworkStatus('Отправляем скрытый RPS commit серверу...', 'waiting');
         try {
@@ -4047,7 +4081,9 @@ export const createNetworkCombat = ({
             if (text) {
               text.textContent = 'Сервер проверил оба reveal.';
             }
+            if(!overlay.isConnected || state.phase!=='rps')return;
             applyFirstTurn(ranked.firstPlayerId);
+            showRpsOutcome({ranked,choice});
             return;
           }
           if (ranked.rps?.roundStatus === 'draw' || Number(ranked.rps?.round || 1) > Number(state.networkRps?.round || 1)) {
@@ -4055,7 +4091,10 @@ export const createNetworkCombat = ({
               text.textContent = 'Ничья. Сервер открыл следующий раунд.';
             }
             setNetworkStatus('Ничья в серверном RPS. Повторяем.', 'waiting');
-            setTimeout(openNetworkRpsModal, 900);
+            if(!overlay.isConnected || state.phase!=='rps')return;
+            showRpsOutcome({ranked,choice,draw:true});
+            const round=state.networkRps.round;
+            setTimeout(()=>{if(overlay.isConnected && state.phase==='rps' && state.networkRps.round===round)openNetworkRpsModal();},1600);
             return;
           }
           throw new Error('ranked_rps_result_timeout');
