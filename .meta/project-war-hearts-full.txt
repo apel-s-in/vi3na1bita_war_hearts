@@ -115,7 +115,7 @@ vi3na1bita_war_hearts/
 ├── index.html
 └── styles.css
 
-Сгенерировано: 2026-12-16 14:02:57 UTC
+Сгенерировано: 2026-12-16 15:52:17 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -839,6 +839,7 @@ window.addEventListener('message', e => {
   if (window.parent !== window && e.source !== window.parent) return;
   const d = e.data || {};
   if (d.kind !== 'vitrina:game-host') return;
+  if (d.type === 'GC_FRIENDS_RESPONSE') { const row=pendingGameChat.get(d.payload?.requestId); if(row){pendingGameChat.delete(d.payload.requestId);clearTimeout(row.timeout);if(d.payload.ok)row.resolve(d.payload.result);else row.reject(Object.assign(new Error(d.payload.error||'friends_rpc_failed'),{status:d.payload.status}));} return; }
   if (d.bridgeId) {
     hostBridgeId = d.bridgeId;
     window.__GC_BRIDGE_ID = hostBridgeId;
@@ -898,6 +899,42 @@ const waitForHostBridge = async (timeoutMs = 5000) => {
   return !!hostBridgeId;
 };
 const session = new WarHeartsSession({ gameId: GAME_ID, player: state.player });
+let privateChat = null;
+let privateChatLoadTimer = 0;
+let privateChatFriendId = '';
+let privateChatCore = null;
+let privateChatMountPromise = null;
+let privateChatLastAt = 0;
+let privateChatLoading = false;
+const isFriendOpponent = () => state.opponent?.type === 'network' && !!state.friendIdentity?.friendId && state.friendIdentity.friendId !== state.snapshot?.friend?.friendId;
+const stopPrivateGameChat = () => { clearInterval(privateChatLoadTimer); privateChatLoadTimer = 0; privateChat = null; privateChatCore = null; privateChatFriendId = ''; privateChatLastAt = 0; privateChatLoading = false; window.__warHeartsPrivateChat = null; session.sendCanonicalChat = null; };
+const requestFriendsRpc = (method, args = []) => new Promise((resolve, reject) => {
+  const requestId = `game_rpc_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+  const timeout = setTimeout(() => { pendingGameChat.delete(requestId); reject(new Error('friends_rpc_timeout')); }, 20000);
+  pendingGameChat.set(requestId, { resolve, reject, timeout });
+  postToHost('GC_FRIENDS_REQUEST', { requestId, method, args });
+});
+const attachPrivateGameChat = async () => {
+  const peerId = String(state.opponent?.friendId || state.opponent?.id || '').trim();
+  if (!peerId || !state.opponent?.isFriend) return false;
+  if (privateChatFriendId === peerId && privateChatCore) return true;
+  stopPrivateGameChat(); privateChatFriendId = peerId;
+  const request = requestFriendsRpc;
+  privateChatCore = { identity: { friendId: state.snapshot?.friend?.friendId || '', displayName: state.player.name }, getChatMessages: arg => request('getChatMessages',[arg]), sendChatMessage: arg => request('sendChatMessage',[arg]), markChatRead: arg => request('markChatRead',[arg]) };
+  try {
+    const response = await request('getChatMessages',[{friendId:peerId,after:0}]);
+    privateChat = Array.isArray(response) ? response : response?.items || [];
+    privateChatLastAt = privateChat.reduce((at,m)=>Math.max(at,Number(m.createdAt||0),Number(m.updatedAt||0)),0);
+    window.__warHeartsPrivateChat = { friendId: peerId, pushIncomingChat: push => { if (!privateChatCore) return false; void refreshPrivateGameChat(); return true; } };
+    session.sendCanonicalChat = text => { void privateChatCore.sendChatMessage({toFriendId:peerId,text:String(text||'').slice(0,1000),clientMsgId:`wh_${Date.now()}_${Math.random().toString(36).slice(2,8)}`}).then(()=>refreshPrivateGameChat()).catch(error=>toast(`Сообщение не отправлено: ${error.message}`)); };
+    await refreshPrivateGameChat();
+    privateChatLoadTimer = setInterval(()=>void refreshPrivateGameChat(),15000);
+    return true;
+  } catch(error) { toast(`Защищённый чат недоступен: ${error.message}`); return false; }
+};
+const pendingGameChat = new Map();
+const refreshPrivateGameChat = async () => { if (!privateChatFriendId || privateChatLoading) return; privateChatLoading = true; try { const rows=await privateChatCore.getChatMessages({friendId:privateChatFriendId,after:privateChatLastAt}); for(const msg of rows||[]) { privateChatLastAt=Math.max(privateChatLastAt,Number(msg.createdAt||0),Number(msg.updatedAt||0)); if(!privateChat.some(x=>x.msgId===msg.msgId)) privateChat.push(msg); } render(); } catch {} finally { privateChatLoading=false; } };
+
 let computerTimer = 0;
 let playerAutoTimer = 0;
 let inviteTimer = 0;
@@ -1079,6 +1116,10 @@ const finishMatch = (result, message) => {
   if(canRevealFinalFleet(state)){revealFinalBoards();}
   else {state.fairPlay.revealed=false;state.network.awaitingReveal=false;}
   addSystemMessage(message);
+  if (privateChatCore && privateChatFriendId && state.ranked?.serverStatus === 'settled') {
+    const summary = `Игра завершена: ${result === 'win' ? 'победа' : 'поражение'} (результат подтверждён сервером).`;
+    void privateChatCore.sendChatMessage({toFriendId:privateChatFriendId,text:summary,clientMsgId:`game_event_${state.matchStats.matchId||Date.now()}`}).catch(()=>{});
+  }
   if(canRevealFinalFleet(state))addSystemMessage('Бой завершён уничтожением флота.');
   if (state.soloRoom) { state.soloRoom = false; session.close().catch(() => {}); clearMatchDraft(); }
   if (state.opponent?.type === 'network') {
@@ -1412,6 +1453,7 @@ const startLocalPreparedBattle = ({ opponent = state.opponent, message = 'Рас
   clearTimeout(computerTimer);
   clearTimeout(playerAutoTimer);
   state.opponent = opponent;
+  if (opponent?.type === 'network' && opponent?.friendId && opponent?.isFriend) void attachPrivateGameChat();
   state.myBoard = syncFleetToBoard(state.fleet, createEmptyBoard());
   state.enemyBoard = syncFleetToBoard(autoPlaceFleet(createFleet()), createEmptyBoard());
   state.selectedTarget = null;
@@ -1616,15 +1658,10 @@ const actions = {
         identity: state.snapshot?.friend || state.friendIdentity || {},
         build: '9.6.23',
         onGameInvite: async ({ friendId, gameId }) => {
-          close();
-          if (!gameId || gameId === GAME_ID) {
-            let name = 'Друг';
-            try {
-              const profile = await session.getProfile(friendId);
-              name = profile?.displayName || name;
-            } catch {}
-            await actions.inviteFriend(friendId, name);
-          }
+          if (gameId && gameId !== GAME_ID) return;
+          const result = await requestFriendsRpc('createPrivateGameInvite',[{friendId,gameId:GAME_ID}]);
+          toast(result?.invite ? 'Приглашение отправлено. Комната появится после согласия обоих.' : 'Не удалось отправить приглашение.');
+          return result;
         }
       });
     } catch (error) {
@@ -1738,27 +1775,13 @@ const actions = {
   },
   async inviteFriend(friendId, friendName, initialized = false) {
     try {
-      toast(`Приглашаем ${friendName}...`);
-      try {
-        if (!initialized) await sessionReady;
-      } catch {}
-      const invite = await session.createInvite({
-        createJoinToken: false
-      });
-      const sent = await session.sendGameInvite({ toFriendId: friendId, roomId: invite.roomId, roomSecret: invite.roomSecret });
-      state.invite = { id: invite.id || invite.roomId || `invite_${Date.now().toString(36)}`, roomId: invite.roomId || '', roomSecret: invite.roomSecret || '', url: invite.url || '', expiresAt: sent.expiresAt || Date.now() + INVITE_TTL_MS, isDirectPush: true };
-      state.network.active = true;
-      state.network.connected = false;
-      state.network.status = 'waiting';
-      state.network.peerName = friendName;
-      state.network.text = `Пуш-уведомление отправлено. Ожидаем подключение: ${friendName}...`;
-      state.network.lastEventAt = Date.now();
-      toast('Приглашение отправлено');
-      setScreen('invite');
-      await session.bridge._req('game_draft',{write:true,roomId:invite.roomId,draft:{gameId:GAME_ID,kind:'invitation',invite:state.invite,transport:session.getTransportSnapshot(),savedAt:Date.now()}});
+      const result = await session.createPrivateGameInvite({toFriendId:friendId,gameId:GAME_ID});
+      if (!result?.invite) throw new Error(result?.reason || 'Не удалось отправить приглашение');
+      toast(`Приглашение отправлено ${friendName}. Комната будет создана после согласия обоих.`);
+      return result;
     } catch (err) {
-      await session.close().catch(() => {});
       toast(`Ошибка: ${err.message}`);
+      return false;
     }
   },
   async createNearbyGame() {
@@ -1904,26 +1927,20 @@ const actions = {
     render();
     schedulePlayerAutoShot();
   },
-  sendChat(text) {
-    const message = String(text || '')
-      .trim()
-      .slice(0, 300);
+  async sendChat(text) {
+    const message = String(text || '').trim().slice(0, 300);
     if (!message) return;
-    const sent = session.sendChat(message);
-    state.chat.push({
-      from: state.player.name,
-      text:
-        sent ||
-        state.opponent?.type !== 'network'
-          ? message
-          : `${message} · не отправлено`,
-      at: Date.now()
-    });
-    if (!sent && state.opponent?.type === 'network') {
-      networkWatchdog?.warn('Сообщение не отправлено. Проверьте соединение.');
+    if (privateChatCore && privateChatFriendId) {
+      try {
+        await privateChatCore.sendChatMessage({toFriendId:privateChatFriendId,text:message,clientMsgId:`wh_${Date.now()}_${Math.random().toString(36).slice(2,8)}`});
+        await refreshPrivateGameChat();
+      } catch(error) { toast(`Сообщение не отправлено: ${error.message}`); }
+      return;
     }
-    render();
-    scheduleSaveMatchDraft();
+    const sent = session.sendChat(message);
+    state.chat.push({from: state.player.name, text: sent ? message : `${message} · не отправлено`, at: Date.now()});
+    if (!sent) networkWatchdog?.warn('Сообщение не отправлено. Проверьте соединение.');
+    render(); scheduleSaveMatchDraft();
   },
   finishMock(result = 'win') {
     finishMatch(result, result === 'win' ? 'Preview завершён: победа.' : 'Preview завершён: поражение.');
@@ -2274,7 +2291,8 @@ const render = () => {
   }
   if (state.screen === 'battle') {
     subtitle.textContent = 'Боевая сессия';
-    renderBattle(root, state, actions);
+    const battleState = privateChatCore ? { ...state, privateChatMessages: [...privateChat, ...(state.chat || []).filter(m => m.from === 'Система').map(m=>({...m,from:'Система',isSystem:true}))] } : state;
+    renderBattle(root, battleState, actions);
     requestAnimationFrame(() => postToHost('GC_GAME_VISIBLE'));
     return;
   }
@@ -2538,14 +2556,18 @@ const bind = () => {
       session.bridge?.forceLocalOnly
     );
 
+    const launch = new URL(window.location.href);
+    const friendId = launch.searchParams.get('inviteFriendId') || '';
+    const friendName = launch.searchParams.get('inviteFriendName') || '';
     state.opponent = {
-      id: peer?.id || 'network-peer',
-      name: peer?.name || 'Соперник',
-      title: localOnly
-        ? 'LAN · рейтинг · 100 ♦'
-        : 'Сетевая рейтинговая дуэль · 100 ♦',
+      id: friendId || peer?.id || 'network-peer',
+      friendId,
+      isFriend: !!friendId,
+      name: friendName || peer?.name || 'Соперник',
+      title: localOnly ? 'LAN · рейтинг · 100 ♦' : 'Сетевая рейтинговая дуэль · 100 ♦',
       type: 'network'
     };
+    if (friendId) void attachPrivateGameChat();
     state.network.active = true;
     state.network.connected = true;
     state.network.peerName = state.opponent.name;
@@ -2641,6 +2663,9 @@ sessionReady = waitForHostBridge()
       render();
     }
     const privateInviteId = params.get('privateInvite');
+    const privateInviteFriendId = params.get('inviteFriendId') || '';
+    const privateInviteFriendName = params.get('inviteFriendName') || '';
+    if (privateInviteId && privateInviteFriendId) state.opponent = {id:privateInviteFriendId,friendId:privateInviteFriendId,isFriend:true,name:privateInviteFriendName||'Друг',type:'network'};
     if (privateInviteId && !isLaunchCancelled()) {
       state.privateLaunchPending = true;
       state.privateLaunchAwaitingField = true;
@@ -2657,6 +2682,9 @@ sessionReady = waitForHostBridge()
         }
         state.network.active = true;
         state.network.ranked = true;
+        if (privateInviteFriendId) state.opponent = { id: privateInviteFriendId, friendId: privateInviteFriendId, isFriend: true, name: privateInviteFriendName || 'Друг', type: 'network' };
+        else if (state.snapshot?.friend?.friendId) state.opponent = { id: state.snapshot.friend.friendId, friendId: state.snapshot.friend.friendId, isFriend: true, name: state.snapshot.friend.displayName || 'Друг', type: 'network' };
+        if (state.opponent?.isFriend) void attachPrivateGameChat();
         // onConnect can fire before connectPrivateInvite resolves. Never roll it back.
         if (!session.ready && !state.network.connected &&
             !['setup', 'rps', 'player', 'computer', 'finished'].includes(state.phase)) {
@@ -5794,6 +5822,7 @@ export class WarHeartsSession {
     this.room = null;
     this.onStatus = () => {};
     this.onChat = () => {};
+    this.sendCanonicalChat = null;
     this.onGameData = () => {};
     this.onRoom = () => {};
     this.onConnect = () => {};
@@ -5975,6 +6004,10 @@ export class WarHeartsSession {
     }
   }
   sendChat(text) {
+    if (typeof this.sendCanonicalChat === 'function') {
+      this.sendCanonicalChat(text);
+      return true;
+    }
     const msg = createMessage(MessageType.CHAT_MESSAGE, { from: this.player.name, text });
     if (!this.bridge || !this.ready) return false;
     try {
@@ -6189,9 +6222,12 @@ export const renderBattle = (root, state, actions) => {
 
   const tools = document.createElement('div');
   tools.className = 'wh-card';
-  tools.append(renderChat(state.phase==='finished' ? (state.chat||[]).filter(m=>m.from!=='Система') : state.chat, actions.sendChat));
+  const chatMessages = state.privateChatMessages || (state.phase==='finished' ? (state.chat||[]).filter(m=>m.from!=='Система') : state.chat);
+  tools.append(renderChat(chatMessages, actions.sendChat));
 
-  wrap.append(enemy, mine, tools);
+  const hideFinalBoards = state.phase === 'finished' && !canRevealFinalFleet(state);
+  if (!hideFinalBoards) wrap.append(enemy, mine);
+  wrap.append(tools);
   root.append(wrap);
 };
 
@@ -6923,6 +6959,7 @@ export const renderChat = (messages, onSend) => {
   const log = document.createElement('div');
   log.className = 'wh-chat-log';
   log.innerHTML = (messages || []).map(msg => {
+    if (msg.isSystem) return `<div class="wh-chat-line is-system"><span>${escapeHtml(msg.text)}</span></div>`;
     const isSystem = String(msg.from || '').toLowerCase() === 'система';
     return `
       <div class="wh-chat-line ${isSystem ? 'is-system' : ''}">
