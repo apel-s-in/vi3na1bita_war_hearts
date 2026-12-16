@@ -75,9 +75,12 @@ export const renderBattle = (root, state, actions) => {
 
   const tools = document.createElement('div');
   tools.className = 'wh-card';
-  tools.append(renderChat(state.phase==='finished' ? (state.chat||[]).filter(m=>m.from!=='Система') : state.chat, actions.sendChat));
+  const chatMessages = state.privateChatMessages || (state.phase==='finished' ? (state.chat||[]).filter(m=>m.from!=='Система') : state.chat);
+  tools.append(renderChat(chatMessages, actions.sendChat));
 
-  wrap.append(enemy, mine, tools);
+  const hideFinalBoards = state.phase === 'finished' && !canRevealFinalFleet(state);
+  if (!hideFinalBoards) wrap.append(enemy, mine);
+  wrap.append(tools);
   root.append(wrap);
 };
 

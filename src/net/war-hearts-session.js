@@ -8,6 +8,7 @@ export class WarHeartsSession {
     this.room = null;
     this.onStatus = () => {};
     this.onChat = () => {};
+    this.sendCanonicalChat = null;
     this.onGameData = () => {};
     this.onRoom = () => {};
     this.onConnect = () => {};
@@ -189,6 +190,10 @@ export class WarHeartsSession {
     }
   }
   sendChat(text) {
+    if (typeof this.sendCanonicalChat === 'function') {
+      this.sendCanonicalChat(text);
+      return true;
+    }
     const msg = createMessage(MessageType.CHAT_MESSAGE, { from: this.player.name, text });
     if (!this.bridge || !this.ready) return false;
     try {
