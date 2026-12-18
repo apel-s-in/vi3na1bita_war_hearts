@@ -118,7 +118,7 @@ vi3na1bita_war_hearts/
 ├── index.html
 └── styles.css
 
-Сгенерировано: 2026-12-18 21:48:08 UTC
+Сгенерировано: 2026-12-18 22:50:33 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -810,7 +810,7 @@ import { createInitialState } from './game/state.js';
 import { pickSmartTarget } from './game/targeting.js';
 import { applyRevealToBoard, createSalt, packBoardReveal, validateRevealLayout } from './game/fair-play.js';
 import { createMatchPersistence } from './game/match-persistence.js?rev=20261218-chat-v2';
-import { WarHeartsSession } from './net/war-hearts-session.js?rev=20261218-hybrid-chat-1';
+import { WarHeartsSession } from './net/war-hearts-session.js?rev=cost2';
 import { createNetworkCombat } from './game/network-combat.js?rev=20261218-chat-v2';
 import { createNetworkWatchdog } from './game/network-watchdog.js?rev=20261216-wake-recovery-1';
 import { composeBattlePrivateChat } from './game/private-chat-state.js?rev=20261218-hybrid-chat-1';
@@ -847,6 +847,7 @@ window.addEventListener('message', e => {
   const d = e.data || {};
   if (d.kind !== 'vitrina:game-host') return;
   if (d.type === 'GC_FRIENDS_RESPONSE') { const row=pendingGameChat.get(d.payload?.requestId); if(row){pendingGameChat.delete(d.payload.requestId);clearTimeout(row.timeout);if(d.payload.ok)row.resolve(d.payload.result);else row.reject(Object.assign(new Error(d.payload.error||'friends_rpc_failed'),{status:d.payload.status}));} return; }
+  if(d.type==='GC_CHAT_CHANGED'){void refreshPrivateGameChat();return;}
   if (d.type === 'GC_CHAT_DIRECT') { if (d.payload?.envelope) session.onChat(d.payload.envelope); return; }
   if (d.bridgeId) {
     hostBridgeId = d.bridgeId;
@@ -884,7 +885,7 @@ window.addEventListener('message', e => {
   }
   if (d.type === 'GC_SCREEN_STATUS') {state.screenWakeStatus=String(d.payload?.status||'unknown');matchAudit.update();return;}
   if (d.type === 'GC_RESTORE_GAME') {
-    lastScreenActive=null;
+    lastScreenActive=null;chatView='';
     connectionRecovery?.start();
     document.body.dataset.screen = state.screen || 'menu';
     $('app')?.removeAttribute('hidden');
@@ -908,15 +909,12 @@ const waitForHostBridge = async (timeoutMs = 5000) => {
 };
 const session = new WarHeartsSession({ gameId: GAME_ID, player: state.player });
 let privateChat = [];
-let privateChatLoadTimer = 0;
+let chatView='',chatDirty=false;
 let privateChatFriendId = '';
 let privateChatCore = null;
-let privateChatMountPromise = null;
-let privateChatLastAt = 0;
-let privateChatLastKey = '';
 let privateChatLoading = false;
 const isFriendOpponent = () => state.opponent?.type === 'network' && !!state.friendIdentity?.friendId && state.friendIdentity.friendId !== state.snapshot?.friend?.friendId;
-const stopPrivateGameChat = () => { clearInterval(privateChatLoadTimer); privateChatLoadTimer = 0; privateChat = []; privateChatCore = null; privateChatFriendId = ''; privateChatLastAt = 0; privateChatLoading = false; window.__warHeartsPrivateChat = null; session.sendCanonicalChat = null; };
+const stopPrivateGameChat = () => {  privateChat = []; privateChatCore = null; privateChatFriendId = '';  privateChatLoading = false; session.onChat=()=>{}; };
 const requestFriendsRpc = (method, args = []) => new Promise((resolve, reject) => {
   const requestId = `game_rpc_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
   const timeout = setTimeout(() => { pendingGameChat.delete(requestId); reject(new Error('friends_rpc_timeout')); }, 20000);
@@ -929,49 +927,42 @@ const attachPrivateGameChat = async () => {
   if (privateChatFriendId === peerId && privateChatCore) return true;
   stopPrivateGameChat(); privateChatFriendId = peerId;
   const request = requestFriendsRpc;
-  privateChatCore = { identity: { friendId: state.snapshot?.friend?.friendId || '', displayName: state.player.name }, getChatMessages: arg => request('getChatMessages',[{...arg,afterKey:privateChatLastKey}]), sendChatMessage: arg => request('sendChatMessage',[arg]), createChatEnvelope: arg => request('createChatEnvelope',[arg]), sendChatEnvelope: arg => request('sendChatEnvelope',[arg]), enqueueChatEnvelope: arg => request('enqueueChatEnvelope',[arg]), flushChatOutbox: () => request('flushChatOutbox',[]), decryptChatEnvelope: arg => request('decryptChatEnvelope',[arg]), markChatRead: arg => request('markChatRead',[arg]) };
+  privateChatCore = { identity: { friendId: state.snapshot?.friend?.friendId || '', displayName: state.player.name }, getChatMessages: arg => request('getChatMessages',[arg]), sendChatMessage: arg => request('sendChatMessage',[arg]), createChatEnvelope: arg => request('createChatEnvelope',[arg]), sendChatEnvelope: arg => request('sendChatEnvelope',[arg]), enqueueChatEnvelope: arg => request('enqueueChatEnvelope',[arg]), flushChatOutbox: () => request('flushChatOutbox',[]), decryptChatEnvelope: arg => request('decryptChatEnvelope',[arg]), markChatRead: arg => request('markChatRead',[arg]) };
   try {
     const response = await request('getChatMessages',[{friendId:peerId,after:0}]);
     const initialMessages = Array.isArray(response) ? response : Array.isArray(response?.items) ? response.items : null;
     if (!initialMessages) throw new Error('friends_chat_response_invalid');
+    if(privateChatFriendId!==peerId)return false;
     privateChat = initialMessages.filter(message => message && typeof message === 'object');
-    privateChatLastAt = privateChat.reduce((at,m)=>Math.max(at,Number(m.createdAt||0),Number(m.updatedAt||0)),0);
-    window.__warHeartsPrivateChat = { friendId: peerId, pushIncomingChat: push => { if (!privateChatCore) return false; if (push?.crypto) { void privateChatCore.decryptChatEnvelope({ ...push, senderId: push.fromFriendId, friendId: privateChatCore.identity.friendId }).then(msg => { if (!msg || privateChat.some(item => item.msgId===msg.msgId || item.clientMsgId===msg.clientMsgId)) return; privateChat.push(msg); showChatToast(msg); render(); }).catch(()=>void refreshPrivateGameChat()); } else void refreshPrivateGameChat(); return true; } };
-    session.onChat = envelope => { if (envelope?.senderId !== peerId || envelope?.friendId !== privateChatCore?.identity?.friendId || !privateChatCore) return; void privateChatCore.decryptChatEnvelope(envelope).then(msg => { if (!msg || privateChat.some(item => item.msgId === msg.msgId || item.clientMsgId === msg.clientMsgId)) return; privateChat.push(msg); privateChatLastAt=Math.max(privateChatLastAt,Number(msg.createdAt||0)); postToHost('GC_CHAT_DIRECT', { envelope: { ...envelope, recipientId: privateChatCore.identity.friendId }, received: true }); showChatToast(msg); render(); }).catch(() => null); };
+    session.onChat = envelope => { if (envelope?.senderId !== peerId || envelope?.friendId !== privateChatCore?.identity?.friendId || !privateChatCore) return; void privateChatCore.decryptChatEnvelope(envelope).then(msg => { if (!msg || privateChat.some(item => item.msgId === msg.msgId || item.clientMsgId === msg.clientMsgId)) return; privateChat.push(msg); msg.localStatus='direct_received'; postToHost('GC_CHAT_DIRECT', { envelope: { ...envelope, recipientId: privateChatCore.identity.friendId }, received: true }); showChatToast(msg); render(); }).catch(() => null); };
     render();
-    if (privateChatCore && privateChatFriendId === peerId && session.bridge?.dataChannel?.readyState !== 'open') privateChatLoadTimer = setInterval(()=>void refreshPrivateGameChat(),90000);
     return true;
   } catch(error) {
+    if(privateChatFriendId!==peerId)return false;
     // Optional friend chat must never block ranked RPS or the battle renderer.
-    clearInterval(privateChatLoadTimer); privateChatLoadTimer = 0;
+    
     privateChat = []; privateChatCore = null; privateChatFriendId = ''; privateChatLoading = false;
-    window.__warHeartsPrivateChat = null; session.sendCanonicalChat = null;
+    session.onChat=()=>{};
     try { toast(`Защищённый чат временно недоступен: ${error.message}`); } catch {}
     return false;
   }
 };
 const pendingGameChat = new Map();
 const refreshPrivateGameChat = async () => {
-  if (!privateChatFriendId || !privateChatCore || privateChatLoading) return;
-  privateChatLoading = true;
-  try {
-    const response = await privateChatCore.getChatMessages({friendId:privateChatFriendId,after:privateChatLastAt});
-    const rows = Array.isArray(response) ? response : Array.isArray(response?.items) ? response.items : null;
-    if (!rows) throw new Error('friends_chat_response_invalid');
-    if (response?.nextCursor) privateChatLastKey=String(response.nextCursor);
-    for (const msg of rows) {
-      if (!msg || typeof msg !== 'object') continue;
-      privateChatLastAt = Math.max(privateChatLastAt,Number(msg.createdAt||0),Number(msg.updatedAt||0));
-      if (!privateChat.some(x=>x.msgId===msg.msgId)) privateChat.push(msg);
-    }
-    render();
-  } catch (error) {
-    // Stop an unauthorized/failed optional chat poll instead of retrying every 15s.
-    clearInterval(privateChatLoadTimer); privateChatLoadTimer = 0;
-    privateChat = []; privateChatCore = null; privateChatFriendId = '';
-    window.__warHeartsPrivateChat = null; session.sendCanonicalChat = null;
-    try { toast(`Защищённый чат временно недоступен: ${error?.message || 'ошибка'}`); } catch {}
-  } finally { privateChatLoading=false; }
+  const core=privateChatCore,id=privateChatFriendId;
+  if(!core||!id||document.hidden||state.screen!=='battle')return;
+  if(privateChatLoading){chatDirty=true;return;}
+  privateChatLoading=true;
+  try{
+    const rows=await core.getChatMessages({friendId:id,cached:true});
+    if(core!==privateChatCore||!Array.isArray(rows)||document.hidden||state.screen!=='battle')return;
+    const local=privateChat.filter(x=>x.localStatus&&x.localStatus!=='server_synced'&&!rows.some(m=>m.fromFriendId===x.fromFriendId&&m.clientMsgId===x.clientMsgId));
+    const next=rows.concat(local);
+    if(JSON.stringify(next)!==JSON.stringify(privateChat)){privateChat=next;render();}
+    const msgIds=rows.filter(m=>m.fromFriendId===id&&!m.readAt&&!m.decryptFailed).map(m=>m.msgId);
+    if(msgIds.length&&document.querySelector('.wh-chat')?.getClientRects().length)await core.markChatRead({friendId:id,msgIds});
+  }catch(error){console.warn('[Chat]',error.status||'sync');}
+  finally{privateChatLoading=false;if(chatDirty){chatDirty=false;void refreshPrivateGameChat();}}
 };
 
 let computerTimer = 0;
@@ -1007,7 +998,10 @@ const restoreMatchDraft = () => {
   }
   return restored;
 };
-const clearMatchDraft = () => matchPersistence?.clearMatchDraft();
+const clearMatchDraft = () => {
+  cancelDraft();
+  return matchPersistence?.clearMatchDraft();
+};
 let launchCancelled = false;
 const isLaunchCancelled = () => launchCancelled;
 let privateLaunchTimer = 0;
@@ -1410,6 +1404,40 @@ const openTurnDuel = () => {
     });
   });
 };
+let draftEpoch=0, draftAck='', draftDue=0, draftForce=false;
+function cancelDraft(){
+  draftEpoch++;draftAck='';draftDue=0;draftForce=false;
+  clearTimeout(state.cloudDraftTimer);state.cloudDraftTimer=0;state.pendingCloudDraft=null;
+}
+function queueDraft(draft){
+  const roomId=session.bridge?.roomId;
+  if(!roomId||(draft?.transport?.roomId&&draft.transport.roomId!==roomId))return;
+  const copy=JSON.parse(JSON.stringify(draft));
+  const key=JSON.stringify([roomId,{...copy,savedAt:undefined}]);
+  state.pendingCloudDraft={roomId,draft:copy,key,epoch:draftEpoch};
+  if(copy.phase==='finished')draftForce=true;
+  scheduleDraft();
+}
+function scheduleDraft(){
+  if(state.cloudDraftSaving||!state.pendingCloudDraft)return;
+  clearTimeout(state.cloudDraftTimer);
+  state.cloudDraftTimer=setTimeout(flushDraft,draftForce?0:Math.max(0,draftDue-Date.now()));
+}
+async function flushDraft(){
+  clearTimeout(state.cloudDraftTimer);state.cloudDraftTimer=0;
+  if(state.cloudDraftSaving){draftForce=true;return;}
+  const x=state.pendingCloudDraft;state.pendingCloudDraft=null;draftForce=false;
+  if(!x||x.epoch!==draftEpoch||x.roomId!==session.bridge?.roomId||draftAck===x.key)return;
+  state.cloudDraftSaving=true;draftDue=Date.now()+30000;
+  try{
+    const reply=await session.bridge._req('game_draft',{write:true,roomId:x.roomId,draft:x.draft});
+    if(reply?.ok===false)throw new Error('draft_rejected');
+    if(x.epoch===draftEpoch)draftAck=x.key;
+  }catch(err){
+    if(x.epoch===draftEpoch&&!state.pendingCloudDraft&&!/owned_elsewhere|room_mismatch|room_closed/.test(err.message))state.pendingCloudDraft=x;
+  }finally{state.cloudDraftSaving=false;scheduleDraft();}
+}
+window.addEventListener('pagehide',flushDraft);
 matchPersistence = createMatchPersistence({
   state,
   gameId: GAME_ID,
@@ -1417,25 +1445,7 @@ matchPersistence = createMatchPersistence({
   createMatchStats,
   render: () => render(),
   openTurnDuel: () => openTurnDuel(),
-  saveCloudDraft: draft => {
-    const roomId = session.bridge?.roomId;
-    if (!roomId || (draft?.transport?.roomId && draft.transport.roomId !== roomId)) return;
-    state.pendingCloudDraft = {draft,roomId};
-    if (state.cloudDraftTimer || state.cloudDraftSaving) return;
-    const flush = async () => {
-      state.cloudDraftTimer = 0;
-      const pending = state.pendingCloudDraft; state.pendingCloudDraft = null;
-      if (!pending || session.bridge?.roomId !== pending.roomId) return;
-      state.cloudDraftSaving = true;
-      try { await session.bridge._req('game_draft',{write:true,draft:pending.draft,roomId:pending.roomId}); }
-      catch(error) { console.warn('[GameDraft]',error.message); }
-      finally {
-        state.cloudDraftSaving = false;
-        if (state.pendingCloudDraft && session.bridge?.roomId === state.pendingCloudDraft.roomId) state.cloudDraftTimer = setTimeout(flush,5000);
-      }
-    };
-    state.cloudDraftTimer = setTimeout(flush,5000);
-  },
+  saveCloudDraft: queueDraft,
   getTransport: () => session.getTransportSnapshot(),
   onDiscardFinalized: draft => {
     const saved = draft?.transport;
@@ -1935,7 +1945,7 @@ const actions = {
     state.network.text = '';
     state.network.peerName = '';
     state.network.lastEventAt = Date.now();
-    clearTimeout(state.cloudDraftTimer); state.cloudDraftTimer=0; state.savedTransport=null; state.restoredDraft=false;
+    cancelDraft(); state.savedTransport=null; state.restoredDraft=false;
     clearMatchDraft();
     toast('Приглашение отменено');
     setScreen('opponents');
@@ -1979,15 +1989,20 @@ const actions = {
     if (privateChatCore && privateChatFriendId) {
       const clientMsgId = `wh_${crypto.randomUUID?.() || `${Date.now()}_${Math.random().toString(36).slice(2,8)}`}`;
       try {
-        const envelope = await privateChatCore.createChatEnvelope({toFriendId:privateChatFriendId,text:message,clientMsgId});
-        const directSent = session.sendEncryptedChat(envelope);
-        if (directSent) postToHost('GC_CHAT_DIRECT', { envelope: { ...envelope, recipientId: envelope.friendId, gameId: 'war_hearts' } });
-        await privateChatCore.enqueueChatEnvelope(envelope);
+        const core=privateChatCore;
+        const envelope = await core.createChatEnvelope({toFriendId:privateChatFriendId,text:message,clientMsgId});
+        await core.enqueueChatEnvelope(envelope);
+        if(core!==privateChatCore)return;
+        try{session.sendEncryptedChat(envelope);}catch{} // queue is authoritative
         privateChat.push({msgId:clientMsgId,clientMsgId,fromFriendId:privateChatCore.identity.friendId,toFriendId:privateChatFriendId,text:message,createdAt:envelope.createdAt,cryptoVersion:2,encrypted:true,localStatus:'sending'});
         render();
-        const row=privateChat.find(item=>item.clientMsgId===clientMsgId);if(row)row.localStatus=directSent?'sent_direct':'queued';
-        render();
-        if(!directSent) await privateChatCore.flushChatOutbox();
+        const results=await core.flushChatOutbox().catch(()=>[]);
+        const ack=results.find(x=>x.clientMsgId===clientMsgId&&x.ok);
+        const row=privateChat.find(x=>x.clientMsgId===clientMsgId);
+        if(row&&core===privateChatCore){
+          if(ack)Object.assign(row,{msgId:ack.msgId,createdAt:ack.createdAt,localStatus:'server_synced'});
+          else {row.localStatus='local_queued';toast('Сообщение в очереди');}
+        }
       } catch(error) { toast(`Сообщение не отправлено: ${error.message}`); }
       return;
     }
@@ -2188,6 +2203,8 @@ const render = () => {
   const subtitle = $('screen-subtitle');
   if (!root || !subtitle) return;
   matchAudit.update();
+  const nextChat=state.screen==='battle'&&privateChatCore?privateChatFriendId:'';
+  if(nextChat!==chatView){chatView=nextChat;postToHost('GC_CHAT_VIEW',{friendId:chatView});}
   const screenActive=['setup','rps','player','computer'].includes(state.phase)&&!state.restoredDraft;
   if(screenActive!==lastScreenActive){lastScreenActive=screenActive;postToHost('GC_SCREEN_ACTIVE',{active:screenActive});}
   document.getElementById('wh-connection-recovery')?.remove();
@@ -2608,7 +2625,7 @@ const bind = () => {
     }
   };
   session.onConnect = peer => {
-    clearInterval(privateChatLoadTimer); privateChatLoadTimer = 0;
+    
     state.privateLaunchNotice = '';
     const ranked = true;
     const localOnly = !!(
@@ -2651,7 +2668,6 @@ const bind = () => {
     render();
   };
   session.onDisconnect = () => {
-    if (privateChatCore && privateChatFriendId && !privateChatLoadTimer) privateChatLoadTimer = setInterval(()=>void refreshPrivateGameChat(),90000);
     if (state.phase === 'finished' || (['settled','forfeited','disputed','aborted','refunded'].includes(state.ranked?.serverStatus) && ['paid','refunded','not_required'].includes(state.ranked?.economy?.status))) return;
     networkCombat?.onDisconnected();
     connectionRecovery?.start();
@@ -2685,6 +2701,7 @@ document.addEventListener('visibilitychange', () => {
   }
   networkWatchdog?.pause();
   saveMatchDraftNow();
+  void flushDraft();
   clearTimeout(playerAutoTimer);
   clearTimeout(computerTimer);
   clearInterval(inviteTimer);
@@ -5939,7 +5956,7 @@ export class WarHeartsSession {
     this.onStatus({ label: 'bridge...', online: false });
     try {
       const url = new URL('/Games/common/network-bridge.js', window.location.href);
-      url.searchParams.set('rev', '20261218-hybrid-chat-1');
+      url.searchParams.set('rev', 'cost2');
       const mod = await import(url.href);
       const NetworkBridge = mod.NetworkBridge;
       this.bridge = new NetworkBridge({ gameId: this.gameId, playerId: this.player.id, displayName: this.player.name });
