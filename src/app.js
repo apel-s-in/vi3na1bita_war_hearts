@@ -9,6 +9,7 @@ import { createMatchPersistence } from './game/match-persistence.js?rev=20261216
 import { WarHeartsSession } from './net/war-hearts-session.js?rev=20261216-session-27';
 import { createNetworkCombat } from './game/network-combat.js?rev=20261216-session-27';
 import { createNetworkWatchdog } from './game/network-watchdog.js?rev=20261216-wake-recovery-1';
+import { composeBattlePrivateChat } from './game/private-chat-state.js?rev=20261218-chat-restore-1';
 import { renderMenu } from './screens/menu.js';
 import { renderOpponentSelect } from './screens/opponent-select.js';
 import { renderField } from './screens/field.js';
@@ -1525,7 +1526,7 @@ const render = () => {
           (state.opponent?.type !== 'network' || state.network.connected) &&
           root.querySelector('.wh-field-editor')) {
         finishPrivateLaunchScreen();
-        postToHost('GC_GAME_VISIBLE');
+        postToHost('GC_GAME_SETUP_READY');
       }
     });
     return;
@@ -1533,7 +1534,8 @@ const render = () => {
   if (state.screen === 'battle') {
     subtitle.textContent = 'Боевая сессия';
     const safePrivateChat = Array.isArray(privateChat) ? privateChat : [];
-    const battleState = privateChatCore ? { ...state, privateChatMessages: [...safePrivateChat, ...(Array.isArray(state.chat) ? state.chat : []).filter(m => m?.from === 'Система').map(m=>({...m,from:'Система',isSystem:true}))].sort((a,b)=>Number(a.createdAt||a.at||a.updatedAt||0)-Number(b.createdAt||b.at||b.updatedAt||0)) } : state;
+    const composedPrivateChat = composeBattlePrivateChat(safePrivateChat, privateChatCore, state.chat);
+    const battleState = composedPrivateChat ? { ...state, privateChatMessages: composedPrivateChat } : state;
     renderBattle(root, battleState, actions);
     requestAnimationFrame(() => postToHost('GC_GAME_VISIBLE'));
     return;

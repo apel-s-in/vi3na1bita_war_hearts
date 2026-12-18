@@ -14,5 +14,9 @@ export const composeBattlePrivateChat = (privateMessages, chatCore, gameMessages
   const systemRows = (Array.isArray(gameMessages) ? gameMessages : [])
     .filter(message => message?.from === 'Система')
     .map(message => ({ ...message, from: 'Система', isSystem: true }));
-  return [...privateRows, ...systemRows];
+  return [...privateRows, ...systemRows].sort((a, b) => {
+    const at = Number(a.createdAt || a.at || a.updatedAt || 0);
+    const bt = Number(b.createdAt || b.at || b.updatedAt || 0);
+    return at - bt || String(a.msgId || '').localeCompare(String(b.msgId || ''));
+  });
 };
