@@ -9,7 +9,7 @@ import { createMatchPersistence } from './game/match-persistence.js?rev=20261216
 import { WarHeartsSession } from './net/war-hearts-session.js?rev=20261216-session-27';
 import { createNetworkCombat } from './game/network-combat.js?rev=20261216-session-27';
 import { createNetworkWatchdog } from './game/network-watchdog.js?rev=20261216-wake-recovery-1';
-import { composeBattlePrivateChat } from './game/private-chat-state.js?rev=20261218-chat-restore-1';
+import { composeBattlePrivateChat } from './game/private-chat-state.js?rev=20261218-chat-push-2';
 import { renderMenu } from './screens/menu.js';
 import { renderOpponentSelect } from './screens/opponent-select.js';
 import { renderField } from './screens/field.js';
@@ -43,6 +43,7 @@ window.addEventListener('message', e => {
   const d = e.data || {};
   if (d.kind !== 'vitrina:game-host') return;
   if (d.type === 'GC_FRIENDS_RESPONSE') { const row=pendingGameChat.get(d.payload?.requestId); if(row){pendingGameChat.delete(d.payload.requestId);clearTimeout(row.timeout);if(d.payload.ok)row.resolve(d.payload.result);else row.reject(Object.assign(new Error(d.payload.error||'friends_rpc_failed'),{status:d.payload.status}));} return; }
+  if (d.type === 'GC_FRIENDS_CHAT_PUSH') { if (d.payload?.fromFriendId === privateChatFriendId) void refreshPrivateGameChat(); return; }
   if (d.bridgeId) {
     hostBridgeId = d.bridgeId;
     window.__GC_BRIDGE_ID = hostBridgeId;
@@ -133,7 +134,7 @@ const attachPrivateGameChat = async () => {
     window.__warHeartsPrivateChat = { friendId: peerId, pushIncomingChat: push => { if (!privateChatCore) return false; void refreshPrivateGameChat(); return true; } };
     session.sendCanonicalChat = text => { void privateChatCore.sendChatMessage({toFriendId:peerId,text:String(text||'').slice(0,1000),clientMsgId:`wh_${Date.now()}_${Math.random().toString(36).slice(2,8)}`}).then(()=>refreshPrivateGameChat()).catch(error=>toast(`Сообщение не отправлено: ${error.message}`)); };
     render();
-    if (privateChatCore && privateChatFriendId === peerId) privateChatLoadTimer = setInterval(()=>void refreshPrivateGameChat(),15000);
+    if (privateChatCore && privateChatFriendId === peerId) privateChatLoadTimer = setInterval(()=>void refreshPrivateGameChat(),4000);
     return true;
   } catch(error) {
     // Optional friend chat must never block ranked RPS or the battle renderer.
@@ -155,7 +156,7 @@ const refreshPrivateGameChat = async () => {
     for (const msg of rows) {
       if (!msg || typeof msg !== 'object') continue;
       privateChatLastAt = Math.max(privateChatLastAt,Number(msg.createdAt||0),Number(msg.updatedAt||0));
-      if (!privateChat.some(x=>x.msgId===msg.msgId)) privateChat.push(msg);
+      if (!privateChat.some(x=>x.msgId===msg.msgId)) { privateChat.push(msg); if (msg.fromFriendId === privateChatFriendId) showChatToast(msg); }
     }
     render();
   } catch (error) {
