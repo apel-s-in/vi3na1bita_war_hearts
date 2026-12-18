@@ -20,7 +20,7 @@ export class WarHeartsSession {
     this.onStatus({ label: 'bridge...', online: false });
     try {
       const url = new URL('/Games/common/network-bridge.js', window.location.href);
-      url.searchParams.set('rev', '20261218-recovery-1');
+      url.searchParams.set('rev', '20261218-hybrid-chat-1');
       const mod = await import(url.href);
       const NetworkBridge = mod.NetworkBridge;
       this.bridge = new NetworkBridge({ gameId: this.gameId, playerId: this.player.id, displayName: this.player.name });
@@ -167,10 +167,8 @@ export class WarHeartsSession {
   }
   handleData(data) {
     if (!data || typeof data !== 'object') return;
-    if (data.type === MessageType.CHAT_MESSAGE || data.type === 'CHAT_MESSAGE') {
-      this.onChat({ from: data.payload?.from || 'Соперник', text: String(data.payload?.text || '').slice(0, 300), at: data.at || Date.now() });
-      return;
-    }
+    if (data.type === 'E2EE_CHAT_V2') { this.onChat(data.payload || {}); return; }
+    if (data.type === MessageType.CHAT_MESSAGE || data.type === 'CHAT_MESSAGE') return;
     if (data.v !== PROTOCOL_VERSION) {
       this.onStatus({ label: 'protocol mismatch', online: false, error: 'game_protocol_mismatch' });
       return;
@@ -190,22 +188,12 @@ export class WarHeartsSession {
       return false;
     }
   }
-  sendChat(text) {
-    if (typeof this.sendCanonicalChat === 'function') {
-      this.sendCanonicalChat(text);
-      return true;
-    }
-    const msg = createMessage(MessageType.CHAT_MESSAGE, { from: this.player.name, text });
-    if (!this.bridge || !this.ready) return false;
-    try {
-      return this.bridge.sendChat ? !!this.bridge.sendChat(text, this.player.name) : this.send(msg);
-    } catch {
-      this.ready = false;
-      this.onStatus({ label: 'chat err', online: false });
-      this.onDisconnect({ reason: 'chat_send_error' });
-      return false;
-    }
+  sendEncryptedChat(envelope) {
+    if (!this.bridge || !this.ready || this.bridge.dataChannel?.readyState !== 'open') return false;
+    return !!this.bridge.sendEncryptedChat?.(envelope);
   }
+  sendChat() { return false; }
+
   sendGame(type, payload = {}) {
     return this.send(createMessage(type, { gameId: this.gameId, from: { id: this.player.id, name: this.player.name }, ...payload }));
   }
