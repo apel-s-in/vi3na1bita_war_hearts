@@ -5,7 +5,7 @@ export const renderChat = (messages, onSend) => {
   const log = document.createElement('div');
   log.className = 'wh-chat-log';
   log.innerHTML = (messages || []).map(msg => {
-    if (msg.isSystem) return `<div class="wh-chat-line is-system"><span>${escapeHtml(msg.text)}</span></div>`;
+    if (msg.isSystem) return `<div class="wh-chat-line is-system"><span class="wh-chat-time">${formatTime(msg.at || msg.createdAt || msg.updatedAt)}</span><span>${escapeHtml(msg.text)}</span></div>`;
     const isSystem = String(msg.from || '').toLowerCase() === 'система';
     return `
       <div class="wh-chat-line ${isSystem ? 'is-system' : ''}">

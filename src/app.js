@@ -14,6 +14,7 @@ import { renderOpponentSelect } from './screens/opponent-select.js';
 import { renderField } from './screens/field.js';
 import { renderInviteWait } from './screens/invite-wait.js';
 import { renderBattle } from './screens/battle.js?rev=20261216-wake-recovery-1';
+import './ui/chat-view.js?rev=20261216-chat-time-1';
 const $ = id => document.getElementById(id);
 const GAME_ID = 'war_hearts';
 const launchIntent = new URLSearchParams(window.location.search);
@@ -1532,7 +1533,7 @@ const render = () => {
   if (state.screen === 'battle') {
     subtitle.textContent = 'Боевая сессия';
     const safePrivateChat = Array.isArray(privateChat) ? privateChat : [];
-    const battleState = privateChatCore ? { ...state, privateChatMessages: [...safePrivateChat, ...(Array.isArray(state.chat) ? state.chat : []).filter(m => m?.from === 'Система').map(m=>({...m,from:'Система',isSystem:true}))] } : state;
+    const battleState = privateChatCore ? { ...state, privateChatMessages: [...safePrivateChat, ...(Array.isArray(state.chat) ? state.chat : []).filter(m => m?.from === 'Система').map(m=>({...m,from:'Система',isSystem:true}))].sort((a,b)=>Number(a.createdAt||a.at||a.updatedAt||0)-Number(b.createdAt||b.at||b.updatedAt||0)) } : state;
     renderBattle(root, battleState, actions);
     requestAnimationFrame(() => postToHost('GC_GAME_VISIBLE'));
     return;
