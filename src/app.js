@@ -5,9 +5,9 @@ import { createEmptyBoard, createFleet, autoPlaceFleet, syncFleetToBoard, format
 import { createInitialState } from './game/state.js';
 import { pickSmartTarget } from './game/targeting.js';
 import { applyRevealToBoard, createSalt, packBoardReveal, validateRevealLayout } from './game/fair-play.js';
-import { createMatchPersistence } from './game/match-persistence.js?rev=20261216-session-27';
+import { createMatchPersistence } from './game/match-persistence.js?rev=20261218-chat-v2';
 import { WarHeartsSession } from './net/war-hearts-session.js?rev=20261218-hybrid-chat-1';
-import { createNetworkCombat } from './game/network-combat.js?rev=20261216-session-27';
+import { createNetworkCombat } from './game/network-combat.js?rev=20261218-chat-v2';
 import { createNetworkWatchdog } from './game/network-watchdog.js?rev=20261216-wake-recovery-1';
 import { composeBattlePrivateChat } from './game/private-chat-state.js?rev=20261218-hybrid-chat-1';
 import { renderMenu } from './screens/menu.js';
@@ -125,7 +125,7 @@ const attachPrivateGameChat = async () => {
   if (privateChatFriendId === peerId && privateChatCore) return true;
   stopPrivateGameChat(); privateChatFriendId = peerId;
   const request = requestFriendsRpc;
-  privateChatCore = { identity: { friendId: state.snapshot?.friend?.friendId || '', displayName: state.player.name }, getChatMessages: arg => request('getChatMessages',[{...arg,afterKey:privateChatLastKey}]), sendChatMessage: arg => request('sendChatMessage',[arg]), createChatEnvelope: arg => request('createChatEnvelope',[arg]), sendChatEnvelope: arg => request('sendChatEnvelope',[arg]), decryptChatEnvelope: arg => request('decryptChatEnvelope',[arg]), markChatRead: arg => request('markChatRead',[arg]) };
+  privateChatCore = { identity: { friendId: state.snapshot?.friend?.friendId || '', displayName: state.player.name }, getChatMessages: arg => request('getChatMessages',[{...arg,afterKey:privateChatLastKey}]), sendChatMessage: arg => request('sendChatMessage',[arg]), createChatEnvelope: arg => request('createChatEnvelope',[arg]), sendChatEnvelope: arg => request('sendChatEnvelope',[arg]), enqueueChatEnvelope: arg => request('enqueueChatEnvelope',[arg]), flushChatOutbox: () => request('flushChatOutbox',[]), decryptChatEnvelope: arg => request('decryptChatEnvelope',[arg]), markChatRead: arg => request('markChatRead',[arg]) };
   try {
     const response = await request('getChatMessages',[{friendId:peerId,after:0}]);
     const initialMessages = Array.isArray(response) ? response : Array.isArray(response?.items) ? response.items : null;
@@ -135,7 +135,7 @@ const attachPrivateGameChat = async () => {
     window.__warHeartsPrivateChat = { friendId: peerId, pushIncomingChat: push => { if (!privateChatCore) return false; if (push?.crypto) { void privateChatCore.decryptChatEnvelope({ ...push, senderId: push.fromFriendId, friendId: privateChatCore.identity.friendId }).then(msg => { if (!msg || privateChat.some(item => item.msgId===msg.msgId || item.clientMsgId===msg.clientMsgId)) return; privateChat.push(msg); showChatToast(msg); render(); }).catch(()=>void refreshPrivateGameChat()); } else void refreshPrivateGameChat(); return true; } };
     session.onChat = envelope => { if (envelope?.senderId !== peerId || envelope?.friendId !== privateChatCore?.identity?.friendId || !privateChatCore) return; void privateChatCore.decryptChatEnvelope(envelope).then(msg => { if (!msg || privateChat.some(item => item.msgId === msg.msgId || item.clientMsgId === msg.clientMsgId)) return; privateChat.push(msg); privateChatLastAt=Math.max(privateChatLastAt,Number(msg.createdAt||0)); postToHost('GC_CHAT_DIRECT', { envelope: { ...envelope, recipientId: privateChatCore.identity.friendId }, received: true }); showChatToast(msg); render(); }).catch(() => null); };
     render();
-    if (privateChatCore && privateChatFriendId === peerId && session.bridge?.dataChannel?.readyState !== 'open') privateChatLoadTimer = setInterval(()=>void refreshPrivateGameChat(),45000);
+    if (privateChatCore && privateChatFriendId === peerId && session.bridge?.dataChannel?.readyState !== 'open') privateChatLoadTimer = setInterval(()=>void refreshPrivateGameChat(),90000);
     return true;
   } catch(error) {
     // Optional friend chat must never block ranked RPS or the battle renderer.
@@ -1178,12 +1178,12 @@ const actions = {
         const envelope = await privateChatCore.createChatEnvelope({toFriendId:privateChatFriendId,text:message,clientMsgId});
         const directSent = session.sendEncryptedChat(envelope);
         if (directSent) postToHost('GC_CHAT_DIRECT', { envelope: { ...envelope, recipientId: envelope.friendId, gameId: 'war_hearts' } });
+        await privateChatCore.enqueueChatEnvelope(envelope);
         privateChat.push({msgId:clientMsgId,clientMsgId,fromFriendId:privateChatCore.identity.friendId,toFriendId:privateChatFriendId,text:message,createdAt:envelope.createdAt,cryptoVersion:2,encrypted:true,localStatus:'sending'});
         render();
-        const result = await privateChatCore.sendChatEnvelope(envelope);
-        const row=privateChat.find(item=>item.clientMsgId===clientMsgId);if(row){row.msgId=result.msgId||clientMsgId;row.createdAt=result.createdAt||row.createdAt;row.localStatus='';}
+        const row=privateChat.find(item=>item.clientMsgId===clientMsgId);if(row)row.localStatus=directSent?'sent_direct':'queued';
         render();
-        if(!directSent) await refreshPrivateGameChat();
+        if(!directSent) await privateChatCore.flushChatOutbox();
       } catch(error) { toast(`Сообщение не отправлено: ${error.message}`); }
       return;
     }
@@ -1804,6 +1804,7 @@ const bind = () => {
     }
   };
   session.onConnect = peer => {
+    clearInterval(privateChatLoadTimer); privateChatLoadTimer = 0;
     state.privateLaunchNotice = '';
     const ranked = true;
     const localOnly = !!(
@@ -1846,7 +1847,7 @@ const bind = () => {
     render();
   };
   session.onDisconnect = () => {
-    if (privateChatCore && privateChatFriendId && !privateChatLoadTimer) privateChatLoadTimer = setInterval(()=>void refreshPrivateGameChat(),45000);
+    if (privateChatCore && privateChatFriendId && !privateChatLoadTimer) privateChatLoadTimer = setInterval(()=>void refreshPrivateGameChat(),90000);
     if (state.phase === 'finished' || (['settled','forfeited','disputed','aborted','refunded'].includes(state.ranked?.serverStatus) && ['paid','refunded','not_required'].includes(state.ranked?.economy?.status))) return;
     networkCombat?.onDisconnected();
     connectionRecovery?.start();
