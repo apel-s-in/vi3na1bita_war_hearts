@@ -15,7 +15,7 @@ import { renderOpponentSelect } from './screens/opponent-select.js';
 import { renderField } from './screens/field.js';
 import { renderInviteWait } from './screens/invite-wait.js';
 import { renderBattle } from './screens/battle.js?rev=20261216-wake-recovery-1';
-import './ui/chat-view.js?rev=20261216-chat-time-1';
+import './ui/chat-view.js?rev=20261221-chat-draft-1';
 const $ = id => document.getElementById(id);
 const GAME_ID = 'war_hearts';
 const launchIntent = new URLSearchParams(window.location.search);
@@ -1918,11 +1918,16 @@ sessionReady = waitForHostBridge()
     // Server owns the only account-wide recoverable draft. Launch links must not restore another match.
     try {
       const stored = await session.bridge._req('game_draft',{});
-      if (stored?.draft?.kind === 'invitation' && !new URLSearchParams(window.location.search).has('inviteFriend') && !new URLSearchParams(window.location.search).has('join') && !new URLSearchParams(window.location.search).has('privateInvite')) {
+      // Черновик-приглашение восстанавливаем только живым и только при обычном входе.
+      // Раньше просроченное приглашение воскресало при каждом входе «Арена турниров → игра».
+      const storedInvite = stored?.draft?.kind === 'invitation' ? stored.draft.invite : null;
+      const storedInviteAlive = !!storedInvite && Number(storedInvite.expiresAt || 0) > Date.now();
+      if (storedInvite && !storedInviteAlive && !hasFreshLaunch) clearMatchDraft();
+      if (storedInviteAlive && !hasFreshLaunch) {
         state.invite=stored.draft.invite; state.savedTransport=stored.draft.transport;
         state.restoredDraft=true; state.network.active=true;state.network.ranked=true;state.screen='invite'; render();
       }
-      if (stored?.draft && stored.draft.transport?.roomId === stored.roomId && !new URLSearchParams(window.location.search).has('inviteFriend') && !new URLSearchParams(window.location.search).has('join') && !new URLSearchParams(window.location.search).has('privateInvite')) {
+      if (stored?.draft && stored.draft.kind !== 'invitation' && stored.draft.transport?.roomId === stored.roomId && !hasFreshLaunch) {
         state.snapshot = {...state.snapshot,gameData:{...(state.snapshot?.gameData || {}),war_hearts_matchDraft:stored.draft}};
         state.cloudDraftLoaded = true;
         restoreMatchDraft();

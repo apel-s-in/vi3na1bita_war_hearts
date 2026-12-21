@@ -1,3 +1,11 @@
+// Черновик и фокус поля ввода живут вне DOM: во время боя render() пересоздаёт
+// экран (ход соперника, эффекты выстрела, watchdog), и без этого набранный текст сбрасывался.
+let chatDraft = '';
+let chatInputFocused = false;
+if (typeof document !== 'undefined') {
+  document.addEventListener('focusin', event => { if (event.target?.matches?.('.wh-chat-form input')) chatInputFocused = true; });
+  document.addEventListener('focusout', event => { if (event.target?.matches?.('.wh-chat-form input')) chatInputFocused = false; });
+}
 export const renderChat = (messages, onSend) => {
   const wrap = document.createElement('div');
   wrap.className = 'wh-chat';
@@ -22,11 +30,16 @@ export const renderChat = (messages, onSend) => {
     <input type="text" maxlength="300" placeholder="Сообщение..." aria-label="Сообщение">
     <button class="wh-btn" type="submit">▶</button>
   `;
+  const input = form.querySelector('input');
+  if (input) {
+    input.value = chatDraft;
+    input.addEventListener('input', () => { chatDraft = input.value; });
+  }
 
   form.addEventListener('submit', e => {
     e.preventDefault();
-    const input = form.querySelector('input');
     const text = input?.value || '';
+    chatDraft = '';
     onSend(text);
     if (input) input.value = '';
   });
@@ -35,6 +48,12 @@ export const renderChat = (messages, onSend) => {
 
   requestAnimationFrame(() => {
     log.scrollTop = log.scrollHeight;
+    if (chatInputFocused && input?.isConnected) {
+      try {
+        input.focus({ preventScroll: true });
+        input.setSelectionRange(input.value.length, input.value.length);
+      } catch {}
+    }
   });
 
   return wrap;
